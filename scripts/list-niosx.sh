@@ -51,15 +51,23 @@ if [ -n "$KEY" ]; then
   trap 'rm -f "$SVC_JSON"' EXIT HUP INT TERM
   # NOT an unfiltered listing: ?_limit=500 came back with 101 records and this
   # owner's services were not among them. Filter server-side, same as the hosts.
-  curl -s --max-time 40 -G -H "Authorization: Token $KEY" \
+  export NIOSX_MAX_TIME=40   # the full host list of a big tenant is slow
+  niosx_get -G \
        --data-urlencode "_filter=name~\"$OWNER-\"" \
-       "$CSP/api/infra/v1/services" > "$SVC_JSON" 2>/dev/null || true
-  curl -s --max-time 40 -H "Authorization: Token $KEY" "$CSP/api/infra/v1/detail_hosts?_limit=500" \
+       "$CSP/api/infra/v1/services" 2>/dev/null | sed '$d' > "$SVC_JSON" || true
+  { niosx_get "$CSP/api/infra/v1/detail_hosts?_limit=500" || printf '\n000'; } \
   | python3 -c '
 import sys,json
 owner, svc_path = sys.argv[1], sys.argv[2]
 if not owner: print("  (OWNER not set)"); raise SystemExit
-try: d=json.load(sys.stdin)
+body, _, code = sys.stdin.read().rstrip().rpartition("\n")
+if code == "401":
+    print("  (Portal rejected the API key. Get a new one under your name > API Keys.)")
+    raise SystemExit
+if code != "200":
+    print("  (Portal unreachable)" if code == "000" else "  (Portal query failed: HTTP %s)" % code)
+    raise SystemExit
+try: d=json.loads(body)
 except Exception: print("  (Portal query failed)"); raise SystemExit
 try:
     svc=json.load(open(svc_path))
