@@ -105,3 +105,37 @@ niosx_check_no_cr() {
     esac
   done
 }
+
+# Both demo commands read only the hosts Terraform knows about. There is no
+# VMID field. Custom names without the usual suffix appear in the full list.
+# $1 is the VMID to keep (empty = all), $2 that VM's name if Proxmox told us.
+niosx_inventory() {
+  python3 - "${NIOSX_HOSTS_JSON:-$HERE/terraform/niosx_hosts.json}" "$1" "${2:-}" <<'PY'
+import json, re, sys
+path, one, vm_name = sys.argv[1:]
+try:
+    with open(path) as f:
+        hosts = json.load(f)
+    for name, host in hosts.items():
+        services = host["services"]
+        if not re.fullmatch(r"[A-Za-z0-9-]+", name) or not isinstance(services, list):
+            raise ValueError
+        if any(not re.fullmatch(r"[A-Za-z0-9_-]+", s) for s in services):
+            raise ValueError
+        suffix = name.rpartition("-")[2]
+        if not one or name == vm_name or suffix == one:
+            print(name, ",".join(services), sep="|")
+except FileNotFoundError:
+    pass
+except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    sys.exit(1)
+PY
+}
+
+# Feed the header on stdin. Reject config-file escapes and never put KEY
+# on curl's command line. Return the HTTP code on a separate last line.
+niosx_get() {
+  case "$KEY" in *[\"\\[:cntrl:]]*) return 1 ;; esac
+  printf 'header = "Authorization: Token %s"\n' "$KEY" |
+    curl -q -s -K - --connect-timeout 5 --max-time "${NIOSX_MAX_TIME:-15}" -w '\n%{http_code}' "$@"
+}

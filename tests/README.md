@@ -9,7 +9,7 @@ No Proxmox host and no Infoblox tenant is contacted. `tests/stubs/` shadows
 `ssh`, `rsync`, `curl` and `tofu` on `PATH`, and each case gets a throwaway
 `config.env`, qcow2, join token and API key in a temp directory. Your real
 ones are never read (`NIOSX_CONFIG`, `NIOSX_SECRETS`, `NIOSX_TOKEN_FILE`,
-`NIOSX_STATE_DIR`).
+`NIOSX_STATE_DIR`, `NIOSX_HOSTS_JSON`, `NIOSX_PENDING_DIR`).
 
 ## Why a pty
 
@@ -23,6 +23,13 @@ answers the prompt, the way a person does.
 | Variable | Effect |
 |----------|--------|
 | `STUB_QM_CONFIG` | what `qm config` returns (empty = the VM does not exist) |
+| `STUB_QM_LIST` | Rows for the read-only VM list, empty for no VMs |
+| `STUB_SSH_FAIL=1` | Proxmox unreachable |
+| `STUB_SSH_SLEEP=20` | Proxmox stalls (use with `NIOSX_SSH_TIMEOUT=1`) |
+| `STUB_DISPLAY_MATCH=1` | Match the saved Portal name |
+| `STUB_HOST_REGISTERED=1` | Return the registered host and its services |
+| `STUB_STATUS` | Portal host status, normally online |
+| `STUB_SERVICES` | Override the services response with JSON |
 | `STUB_QM_STATUS` | `stopped` or `running` |
 | `STUB_HALT=1` | abort at the first step that would change anything |
 | `STUB_HTTP` | HTTP code for the CSP key check (e.g. `401`) |
@@ -33,6 +40,11 @@ Two files record what happened: `STUB_LOG` (which steps ran, such as `RSYNC`,
 `QM-START`, `REMOTE-SCRIPT`) and `STUB_CAPTURE` (the exact script that would
 have run as root on Proxmox). Assertions use both, so a test can prove a step
 was *not* taken, not just that a message was printed.
+
+The ready tests check filtered reads, HTTP errors and the final verdict.
+The curl stub logs `KEY-IN-ARGS` if the test key or a header appears on
+the command line. It never records the header. The show tests remove
+config.env and check the log for any SSH or curl call.
 
 ## Adding a case
 
