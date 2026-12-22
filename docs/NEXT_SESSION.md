@@ -20,6 +20,14 @@ CSP tenant, mostly network people rather than developers.
   ./niosx deploy --services dns --no-wait   # build without waiting ~5 min
   ./niosx check [vmid] [--finish]    # ...then finish those later
 
+STATE ON 2026-12-21 (newer than anything below)
+- The saved Portal API key is rejected (HTTP 401). A new one is needed to build.
+- VMs 203, 207, 208 and 209 are leftovers from testing and are powered off.
+  The owner wants them left off. Next VMID is 214.
+- New, both read-only: ./niosx ready (is the demo working?) and ./niosx show
+  (where to click). ready ran live against the real lab and found the above. A
+  full READY has only been seen in the stubbed tests.
+
 DONE AND VERIFIED LIVE
 - Full lifecycle twice: VM 202 (dns,dhcp) and VM 201 (dns,ntp), both built then
   torn down completely, with a second host provably untouched each time.

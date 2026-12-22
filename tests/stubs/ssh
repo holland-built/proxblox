@@ -8,7 +8,15 @@ args="$*"
 log() { [ -n "${STUB_LOG:-}" ] && printf '%s\n' "$1" >> "$STUB_LOG"; return 0; }
 case "$args" in *" sudo -n "*) log "SSH-SUDO" ;; esac
 
+log SSH
+[ "${STUB_SSH_FAIL:-0}" = 1 ] && exit 255
+[ -z "${STUB_SSH_SLEEP:-}" ] || exec sleep "$STUB_SSH_SLEEP"
 case "$args" in
+  *"qm list")
+      log QM-LIST
+      echo " VMID NAME STATUS MEM(MB) BOOTDISK(GB) PID"
+      echo "${STUB_QM_LIST-250 tester-250 ${STUB_QM_STATUS:-stopped} 4096 64 123}"
+      exit 0 ;;
   *last_vmid*"printf"*)   log "ALLOCATE"; echo "${STUB_NEXT_VMID:-205}"; exit 0 ;;
   *"qm config"*)
       log "QM-CONFIG"

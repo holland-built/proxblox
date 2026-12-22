@@ -16,6 +16,8 @@ pick. It takes 5 to 10 minutes and you never log in to a console.
 |---------|--------------|
 | `./niosx deploy` | Build a VM, join it to the Portal, start services |
 | `./niosx add <vmid> <name> <services>` | Add services to a host you already have |
+| `./niosx ready [vmid]` | Check the demo before a meeting |
+| `./niosx show [vmid]` | Print an offline walk through the demo |
 | `./niosx list` | Compare your VMs, the Portal and Terraform |
 | `./niosx check [vmid] [--finish]` | Pick up nodes you built with `--no-wait` |
 | `./niosx teardown <vmid> --dry-run` | Show what a teardown would remove |
@@ -131,6 +133,41 @@ ssh jsmith@pve1 sudo -n whoami
 | `docs/` | Handoff notes for whoever works on this next |
 
 ## More detail
+
+<details>
+<summary><b>Ready for a meeting?</b></summary>
+
+```bash
+# check every saved server the night before
+./niosx ready
+# check one again before the call
+./niosx ready 205
+```
+
+OK means the check passed. FIX tells you what to do. LOOK means the
+check could not confirm something, and blocks READY unless it says
+"build only". Services are checked as present, not as answering.
+Reading the Portal cannot confirm write access.
+
+Exit codes are 0 for READY, 1 for NOT READY and 2 for bad arguments or
+a missing config.env.
+
+</details>
+
+<details>
+<summary><b>Show the demo offline</b></summary>
+
+```bash
+# print the steps for one VM, or leave off the number for all
+./niosx show 205
+```
+
+Follow the numbered steps on screen. The names come from
+`terraform/niosx_hosts.json`. The walk shows what to expect and makes
+no live checks. `show` picks a VM by the number at the end of its saved
+name. For a custom name without one, leave off the number.
+
+</details>
 
 <details>
 <summary><b>Join token vs API key</b></summary>
@@ -345,6 +382,7 @@ what broke.
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
+| `Portal access forbidden (403)` | Missing permission | Ask your Portal admin for read access |
 | `CSP rejected the API key (HTTP 401)` | Join token in `secrets.auto.tfvars`, or an old key | Get the API key from your name > API Keys |
 | `does not look like a join token` | API key in the token file | The join token ends in `.ibjt` |
 | `timed out waiting ... to register` | No DHCP lease, no outbound 443, or a CR in the token | Check the VM got an IP; `tr -d '\r'` the token file |
