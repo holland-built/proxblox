@@ -177,6 +177,7 @@ def zone_body(c):
     if not view:
         raise Stop("DNS view %s was not found." % TEMPLATE["dns_view"])
     body = {"fqdn": c.zone, "view": view[0]["id"], "primary_type": "cloud"}
+    c.ns = ""
     if c.server:        # the server must be in the Portal with DNS running, or the names would never answer
         host = rows("the NIOS-X server", "/api/infra/v1/detail_hosts", _filter='display_name=="%s"' % c.server)
         try:
@@ -187,6 +188,7 @@ def zone_body(c):
         if len(dns) != 1:
             raise Stop("%s is not running DNS in the Portal. Check it with ./niosx ready." % c.server)
         body["internal_secondaries"] = [{"host": dns[0]["id"]}]
+        c.ns = (dns[0].get("absolute_name") or "").rstrip(".").lower()
     return body
 
 
@@ -257,7 +259,8 @@ def build(c):
             entry = {"step": step, "kind": kind, "mark": "%s-%d" % (run["run"], n), "text": text, "id": ""}
             body = dict(body(ids), tags={"Site": c.name, "Region": c.region, "Owner": c.owner,
                                          "niosx_demo": entry["mark"]})
-            entry.update({k: body[k] for k in ("fqdn", "view") if k in body})     # a zone: to find zones under it
+            if kind == "dns/auth_zone":             # the server this run named: only its NS is the zone's own
+                entry["ns"] = c.ns
             run["made"].append(entry)
             save(run)                               # on record before the create is sent
             code, data = portal("POST", DDI + kind, body)
@@ -272,10 +275,6 @@ def build(c):
                            % (text, code or "none"))
             entry["id"] = ids[kind] = oid
             save(run)
-            if kind == "dns/auth_zone":             # the SOA and NS records the zone itself just made
-                entry["own"] = [r["id"] for r in rows("the zone's own records", DDI + "dns/record",
-                                                      _filter='zone=="%s"' % oid)]
-                save(run)
             say(step, "ok", text, oid)
         step = "prove"
         if not c.server:
@@ -303,23 +302,36 @@ def build(c):
 
 
 def strangers(obj, oid, ours):
-    """What sits inside this object that the run did not make. A zone's SOA is always its own."""
+    """What sits inside this object that the run did not make. A zone's own records are its SOA, and
+    the NS for the server this run named: nothing else, whenever it was added."""
     inside = [r for child, field in INSIDE.get(obj["kind"], [])
               for r in rows("what is inside it", DDI + child, _filter='%s=="%s"' % (field, oid))]
-    if "fqdn" in obj:       # zones under this one, in the same view
-        inside += [z for z in rows("the zones under it", DDI + "dns/auth_zone",
-                                   _filter='fqdn~"%s" and view=="%s"' % (obj["fqdn"], obj["view"]))
-                   if z.get("fqdn", "").rstrip(".").endswith("." + obj["fqdn"])]
+    if obj["kind"] == "dns/auth_zone":      # every zone: read it, then look for zones under it in its view
+        code, data = portal("GET", DDI + oid)
+        zone = data.get("result") or {}
+        if code == 200 and zone.get("fqdn") and zone.get("view"):
+            name = zone["fqdn"].rstrip(".")
+            inside += [z for z in rows("the zones under it", DDI + "dns/auth_zone",
+                                       _filter='fqdn~"%s" and view=="%s"' % (name, zone["view"]))
+                       if z.get("fqdn", "").rstrip(".").endswith("." + name)]
+        elif code != 404:                   # already gone needs no check; unreadable is not a reason to skip it
+            raise Stop("Could not read %s (the Portal answered %s), so it was left alone."
+                       % (obj["text"], code or "nothing"))
+
+    def own(r):
+        target = ((r.get("rdata") or {}).get("dname") or "").rstrip(".").lower()
+        return not r.get("name_in_zone") and (r.get("type") == "SOA" or
+                                              r.get("type") == "NS" and target == obj.get("ns") != "")
     return [" ".join(filter(None, [r.get("type"), r.get("absolute_name_spec") or r.get("fqdn")
-                                   or "%s/%s" % (r.get("address"), r.get("cidr"))]))
-            for r in inside if r.get("id") not in ours and (r.get("type") != "SOA" or r.get("name_in_zone"))]
+                                   or "%s/%s" % (r.get("address"), r.get("cidr"))])).rstrip(".")
+            for r in inside if r.get("id") not in ours and not own(r)]
 
 
 def clear(c):
     run = load(c.run)
     if account() != run["account"]:
         raise Stop("This demo was built on a different account than this API key is on. Nothing was removed.")
-    ours = {i for o in run["made"] for i in [o["id"]] + o.get("own", [])}
+    ours = {o["id"] for o in run["made"]}
     left = []
     if not run["made"]:
         say("run", "skip", "Nothing left to remove.")

@@ -164,7 +164,7 @@ def _(ws):
     same(rc, 0, "exit")
     assert "OK    DNS query: tester-250 answers www.acme-bank.lab.example.com with 10.0.0.10" in out, "not proved"
     same(portal(ws)["dns/auth_zone/3"]["internal_secondaries"], [{"host": "dns/host/1"}], "zone's server")
-    same(record(ws)["made"][2]["own"], ["dns/record/soa-3", "dns/record/ns-3"], "the zone's own records")
+    same(record(ws)["made"][2]["ns"], "ns1.lab.example.com", "the server whose NS is the zone's own")
     assert asked and not asked[0][2] & 1 and b"\3www\x09acme-bank\3lab\7example\3com\0" in asked[0], "wrong query"
     same(([o["step"] for o in record(ws)["made"]], sent(ws, "POST")[:1]), (["site", "block"] + ["dns"] * 6,
          ["ipam/ip_space"]), "the server is never recorded")
@@ -203,7 +203,7 @@ def _(ws):
     same((rc, steps[-1]["step"], steps[-1]["state"]), (1, "dns", "fail"), "the failed step")
     assert "was refused by the Portal (400)" in steps[-1]["text"], "no plain reason"
     same((record(ws)["status"], made(ws), sorted(portal(ws))), ("partial", SITE, sorted(SITE)), "what was left")
-    same((len(sent(ws, "POST")), record(ws)["made"][2]["own"]), (4, ["dns/record/soa-3"]), "creates, zone's own")
+    same((len(sent(ws, "POST")), record(ws)["made"][2]["ns"]), (4, ""), "creates, the zone's server")
     rc, out = demo(ws, "clear", "--run", run_id, "--json")
     json_lines(out, True)
     same((rc, sent(ws, "DELETE"), portal(ws), record(ws)["status"]), (0, SITE[::-1], {}, "cleared"), "after clear")
@@ -294,6 +294,20 @@ for oid, body, names, gone in STRANGERS:
         same((rc, sent(ws, "DELETE"), made(ws)), (1, ALL[::-1][:gone], ALL[:8 - gone]), "what was removed")
         assert names in out and "Nothing older was touched" in out and oid in portal(ws), "not named, or removed"
         same(states(ws), [("clearing", "Clear stopped part way, %d left" % (8 - gone))], "status")
+
+
+@test("a record added the moment the zone is made is not the run's own, and an unread zone is not removed")
+def _(ws):
+    saved(ws, "tester-250")
+    demo(ws, "build", *ARGS, "--vmid", "250", STUB_ZONE_GUEST="1", **name_server("10.0.0.10")[0])
+    same(made(ws), ALL, "the build")
+    run_id = record(ws)["run"]
+    rc, out = demo(ws, "clear", "--run", run_id, STUB_PORTAL_FAIL="500 GET /api/ddi/v1/" + SITE[2])
+    same((rc, sent(ws, "DELETE")), (1, ALL[::-1][:5]), "when the zone cannot be read")
+    assert "Could not read DNS zone acme-bank.lab.example.com" in out, "not said"
+    rc, out = demo(ws, "clear", "--run", run_id)
+    same((rc, sent(ws, "DELETE"), made(ws)), (1, ALL[::-1][:5], SITE), "with the guest in the zone")
+    assert "holds something this demo did not make: NS acme-bank.lab.example.com." in out, "guest not named"
 
 
 @test("clear refuses on a different account")
