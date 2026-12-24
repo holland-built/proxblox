@@ -252,6 +252,35 @@ def _(ws):
     assert "%d of the records this copy made are missing or differ" % COPIED in steps[-1]["text"], steps[-1]["text"]
 
 
+@test("a copied record that lands under another name is not called done")
+def _(ws):
+    setup(ws)
+    rc, out = copy(ws, COPY, STUB_PORTAL_FAIL="squat POST /api/ddi/v1/dns/record")
+    steps, _ = json_lines(out, False)
+    same((rc, steps[-1]["step"], record(ws)["status"]), (1, "verify", "partial"), "verify")
+    assert "of the records this copy made are missing or differ" in steps[-1]["text"], steps[-1]["text"]
+
+
+@test("a plan is bound to the view ids it found, so a view replaced under the same name is refused")
+def _(ws):
+    setup(ws)
+    for views in ({"default": "dns/view/1", "lab": "dns/view/9"}, {"default": "dns/view/8", "lab": "dns/view/2"}):
+        state = json.load(open(os.path.join(ws.dir, "portal.json")))
+        state["views"] = {"default": "dns/view/1", "lab": "dns/view/2"}
+        json.dump(state, open(os.path.join(ws.dir, "portal.json"), "w"))
+        check = plan(ws, "--zone", "example.com", "--to-zone", "new.example.com", "--to-view", "lab")[2]
+        state = json.load(open(os.path.join(ws.dir, "portal.json")))
+        state["views"] = views
+        state["live"][SRC]["view"] = views["default"]           # the source moves with its view
+        json.dump(state, open(os.path.join(ws.dir, "portal.json"), "w"))
+        rc, out = niosx(ws, "zone", "copy", "--zone", "example.com", "--to-zone", "new.example.com",
+                        "--to-view", "lab", "--check", check)
+        assert rc == 1 and "Something changed since the plan" in out, "views %s" % views
+        state["live"][SRC]["view"] = "dns/view/1"
+        json.dump(state, open(os.path.join(ws.dir, "portal.json"), "w"))
+    same((sent(ws, "POST"), runs(ws)), ([], []), "what was made")
+
+
 @test("a Portal that sends shorter pages than asked is still read to the end")
 def _(ws):
     setup(ws)

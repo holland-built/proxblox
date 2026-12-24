@@ -234,7 +234,8 @@ def survey(c):
     s["a"] = records(s["src"]["id"], c.zone)
     s["b"] = records(s["dst"]["id"], c.to_zone) if s["dst"] else []
     s["kinds"], s["todo"], s["left"], s["skipped"] = compare(s["a"], s["b"])
-    s["state"] = digest(s["account"], c.zone, c.view, c.to_zone, c.to_view or c.view, s["src"]["id"], s["a"],
+    s["state"] = digest(s["account"], c.zone, c.view, c.to_zone, c.to_view or c.view, s["from_view"],
+                        s["to_view"], s["src"]["id"], s["a"],
                         s["dst"] and s["dst"]["id"], s["b"])
     return s
 
@@ -300,7 +301,8 @@ def zone_copy(c):
             raise Stop("%s changed during the copy, so the copy cannot be checked." % c.zone)
         back = records(zone, c.to_zone)
         held = {r["id"]: r for r in back}
-        wrong = [r for oid, r in copied if oid not in held or not same(r, held[oid])]
+        wrong = [r for oid, r in copied if oid not in held or not same(r, held[oid])     # held is this zone only
+                 or (held[oid]["name"], held[oid]["type"]) != (r["name"], r["type"])]
         if wrong:
             raise Stop("Read back: %d of the records this copy made are missing or differ from the original, "
                        "first %s %s." % (len(wrong), wrong[0]["type"], full(wrong[0]["name"], c.to_zone)))
@@ -330,7 +332,7 @@ def value_of(rtype, value):
         return {"address": str(ip)}
     if rtype in ("CNAME", "PTR") and re.fullmatch(NAME, value):
         return {"cname" if rtype == "CNAME" else "dname": value}
-    pref, _, host = value.partition(" ")
+    pref, host = (value.split(None, 1) + ["", ""])[:2]
     if rtype == "MX" and pref.isdigit() and int(pref) <= 65535 and re.fullmatch(NAME, host.strip()):
         return {"preference": int(pref), "exchange": host.strip()}
     if rtype == "TXT" and 0 < len(value) <= 255:
@@ -352,7 +354,7 @@ def item(row, seen, reads):
     if len(row) != 5:
         raise ValueError("it needs 5 fields: kind,where,name,type,value")
     kind, place, name, rtype, value = (x.strip() for x in row)
-    if not re.fullmatch(r'[^"\\\x00-\x1f]{1,253}', place) or re.search(r"[\x00-\x1f]", name + value):
+    if not re.fullmatch(r'[^"\\\x00-\x1f]{1,253}', place) or re.search(r"[\x00-\x08\x0a-\x1f]", name + value):
         raise ValueError("where is empty or has a quote, a backslash or a control character")
     kind, rtype = kind.lower(), rtype.upper()
     if kind == "record":

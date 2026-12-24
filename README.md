@@ -186,7 +186,9 @@ original zone is only read.
 Copy refuses when anything changed since the plan. Set `REQUIRE_TICKET=yes`
 in `config.env` to refuse a copy, apply or clear without `--ticket`. Clear removes
 only what that run added, newest first, and stops at anything it did not
-make. It never removes a zone that was there before.
+make. It never removes a zone that was there before. A create that got no
+clear answer stops clear until it shows up; only `--forget <mark>` drops it,
+and only when you know it never landed.
 
 </details>
 

@@ -12,12 +12,15 @@ then the JSON body. What it holds lives in portal.json beside the stub log.
                         a code to answer with, "lost" (made, but no reply comes
                         back), "noid" (made, but the reply names no id) or
                         "vanish" (the reply names an id, but nothing is kept),
-                        "alter" (kept with its TTL one more than was sent) or
+                        "alter" (kept with its TTL one more than was sent),
+                        "squat" (kept under the name moved-<name>, while someone
+                        else's record with another TTL takes the name it asked for) or
                         "garbled" (a list answers 200 with a body that is not JSON)
   STUB_PAGE_FAIL        a list read from this _offset on answers 500
   STUB_PAGE_CAP         a list page holds at most this many, whatever _limit asks
 
-DNS views are found by name: default (dns/view/1) and lab (dns/view/2). Lists
+DNS views are found by name: default (dns/view/1) and lab (dns/view/2), unless
+portal.json holds its own "views" (name -> id). Lists
 come in id order and honour _limit and _offset, as the real ones do.
 """
 import json, os, re, sys
@@ -55,7 +58,7 @@ elif "detail_hosts" in path and env("STUB_HOST_REGISTERED"):
 elif kind == "dns/host" and not env("STUB_NO_DNS"):
     body = {"results": [{"id": "dns/host/1", "address": terms[0][2], "absolute_name": "ns1.lab.example.com."}]}
 elif kind == "dns/view":
-    views = {"default": "dns/view/1", "lab": "dns/view/2"}
+    views = st.get("views") or {"default": "dns/view/1", "lab": "dns/view/2"}
     wanted = [v for k, op, v in terms if k == "name"] or list(views)
     body = {"results": [{"id": views[v], "name": v} for v in wanted if v in views]}
 elif method == "GET" and path.startswith(DDI) and int(query.get("_offset", 0)) >= int(env("STUB_PAGE_FAIL", 10**9)):
@@ -83,6 +86,9 @@ elif method == "POST":
     oid = "%s/%d" % (kind, st["n"])
     if hit and how == "alter":
         made["ttl"] = made.get("ttl", 0) + 1
+    if hit and how == "squat":
+        st["live"]["%s/squat-%d" % (kind, st["n"])] = dict(made, ttl=made.get("ttl", 0) + 1, tags={})
+        made = dict(made, name_in_zone="moved-" + made["name_in_zone"])
     if not (hit and how == "vanish"):
         st["live"][oid] = made
     if kind == "dns/auth_zone":      # a zone makes its own SOA and NS
@@ -94,7 +100,7 @@ elif method == "POST":
                                               "absolute_name_spec": made["fqdn"] + ".",
                                               "rdata": {"dname": "ns.elsewhere.example.net."}}
     code, body = 201, {"result": {"id": oid}}
-    if hit and how not in ("vanish", "alter"):
+    if hit and how not in ("vanish", "alter", "squat"):
         code, body = (0, {}) if how == "lost" else (201, {})
 elif method == "DELETE":
     code = 204 if st["live"].pop(kind, None) is not None else 404

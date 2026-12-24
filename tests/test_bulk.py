@@ -123,6 +123,9 @@ def _(ws):
     portal(ws, add={"dns/auth_zone/800": {"fqdn": "lab-space", "view": "dns/view/1", "primary_type": "cloud"}})
     rc, out = apply(ws)
     same((rc, [portal(ws)[i].get("space") for i in made(ws)]), (0, [None, "ipam/ip_space/700"]), "the space used")
+    setup(ws, HEAD + "record,example.com,mx,MX,10\tmail.example.com.\n")
+    rc, steps, _ = plan(ws)
+    assert rc == 0 and "Adds MX mx.example.com -> 10\tmail.example.com." in texts(steps), "a tab in an MX value"
     setup(ws, HEAD + """record,example.com,mx,MX,65536 mail.example.com.
 record,example.com,www,CNAME,web.example.com.
 record,example.com,ftp,CNAME,www.example.com.
