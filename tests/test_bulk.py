@@ -4,7 +4,7 @@
 The Portal holds zone example.com with www A 192.0.2.10, and IP space lab-space with the block
 198.51.100.0/25 and the reserved address 198.51.100.5. Files go in a temp changes/ folder.
 """
-import json, os, subprocess, sys
+import os, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness import REPO, report
@@ -62,13 +62,14 @@ def _(ws):
     setup(ws)
     rc, steps, check = plan(ws)
     same(rc, 0, "exit")
-    for want in ("DNS records: 3 to add", "Address blocks: 1 to add", "Reserved addresses: 1 to add",
-                 "Adds A app.example.com -> 192.0.2.20", "Adds MX example.com -> 10 mail.example.com.",
+    for want in ("Adds A app.example.com -> 192.0.2.20", "Adds CNAME docs.example.com -> www.example.com.",
+                 "Adds Reserved address 198.51.100.10 in lab-space", "Adds MX example.com -> 10 mail.example.com.",
                  "Adds Address block 198.51.100.128/25 in lab-space"):
         assert want in texts(steps), "missing from the plan: " + want
     same((sent(ws, "POST"), sent(ws, "DELETE"), runs(ws)), ([], [], []), "writes by plan")
     rc, out = bulk(ws, "plan", "--file", "new.csv")
-    assert rc == 0 and "  1. DNS records: 3 to add" in out and "--check " in out, "text plan"
+    assert rc == 0 and "  1. Adds A app.example.com" in out and "  5. Adds Reserved" in out and "--check " in out, \
+        "text plan"
     no_key(ws, out)
 
 
@@ -105,6 +106,52 @@ record,example.com,x,A
     rc, steps, _ = plan(ws, "missing.csv")
     assert rc == 1 and "Could not read changes/missing.csv" in steps[-1]["text"], "a missing file"
     same((sent(ws, "POST"), os.path.isdir(os.path.join(ws.dir, "runs", "plans"))), ([], False), "what was saved")
+
+
+@test("a plan lists every row it will add, even past 20")
+def _(ws):
+    setup(ws, HEAD + "".join("record,example.com,h%d,A,192.0.2.%d\n" % (n, 100 + n) for n in range(21)))
+    rc, steps, _ = plan(ws)
+    same(rc, 0, "exit")
+    same(sorted(s["text"] for s in steps if s["state"] == "ok"),
+         sorted("Adds A h%d.example.com -> 192.0.2.%d" % (n, 100 + n) for n in range(21)), "every write")
+
+
+@test("a zone and an IP space with the same name, an MX out of range, and a CNAME that is not alone")
+def _(ws):
+    setup(ws, HEAD + "record,lab-space,x,A,192.0.2.50\nreserve,lab-space,,,198.51.100.11\n")
+    portal(ws, add={"dns/auth_zone/800": {"fqdn": "lab-space", "view": "dns/view/1", "primary_type": "cloud"}})
+    rc, out = apply(ws)
+    same((rc, [portal(ws)[i].get("space") for i in made(ws)]), (0, [None, "ipam/ip_space/700"]), "the space used")
+    setup(ws, HEAD + """record,example.com,mx,MX,65536 mail.example.com.
+record,example.com,www,CNAME,web.example.com.
+record,example.com,ftp,CNAME,www.example.com.
+record,example.com,ftp,A,192.0.2.60
+record,example.com,alias,A,192.0.2.61
+""")
+    portal(ws, add={"dns/record/550": {"zone": "dns/auth_zone/500", "name_in_zone": "alias", "type": "CNAME",
+                                       "rdata": {"cname": "www.example.com."}}})
+    rc, steps, _ = plan(ws)
+    for n, why in ((2, "is not a valid MX value"), (3, "www.example.com already has A"),
+                   (5, "the same name as row 4, and a CNAME must be the only record"),
+                   (6, "alias.example.com already has CNAME")):
+        assert any(t.startswith("Row %d: " % n) and why in t for t in texts(steps)), "row %d: %s" % (n, why)
+    same(rc, 1, "exit")
+
+
+@test("every plan gets its own check, bound to what is already at each name")
+def _(ws):
+    setup(ws)
+    one, two = plan(ws)[2], plan(ws)[2]
+    assert one != two, "two plans share a check"
+    same(bulk(ws, "apply", "--file", "new.csv", "--check", one)[0], 0, "the first")
+    same((bulk(ws, "apply", "--file", "new.csv", "--check", one)[0], len(sent(ws, "POST"))), (1, 5), "used twice")
+    seed(ws, dict(THERE))
+    check = plan(ws)[2]
+    portal(ws, add={"dns/record/560": {"zone": "dns/auth_zone/500", "name_in_zone": "app", "type": "A",
+                                       "rdata": {"address": "192.0.2.21"}}})
+    rc, out = bulk(ws, "apply", "--file", "new.csv", "--check", check)
+    assert rc == 1 and "Something changed since the plan" in out, "a new value at a planned name"
 
 
 @test("apply puts each row on record before its create, in file order, with the ticket; clear removes newest first")

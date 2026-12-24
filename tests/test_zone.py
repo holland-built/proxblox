@@ -68,6 +68,11 @@ def _(ws):
                  "NS: 1 to copy", "Not copied: DNSKEY example.com, a type that cannot be copied"):
         assert want in texts(steps), "missing from the plan: " + want
     assert not any("SOA" in t and "to copy" in t for t in texts(steps)), "the SOA is listed to copy"
+    adds = sorted(s["text"] for s in steps if s["state"] == "ok")
+    same(len(adds), 1 + COPIED, "every write listed")
+    for want in ("DNS zone copy.example.com in view default will be made", "Adds A www.copy.example.com 192.0.2.10", "Adds MX copy.example.com 10 mail.example.com.",
+                 "Adds A old.copy.example.com 192.0.2.99"):
+        assert want in adds, "missing write: " + want
     same((sent(ws, "POST"), sent(ws, "DELETE"), runs(ws)), ([], [], []), "writes by plan")
     assert os.path.isfile(os.path.join(ws.dir, "runs", "plans", check + ".json")), "the plan was not kept"
     rc, out = niosx(ws, "zone", "plan", *COPY)

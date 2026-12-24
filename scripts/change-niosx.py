@@ -46,25 +46,27 @@ def digest(*what):
     return hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def keep_plan(job, acct, check):
-    """Saved for 5 minutes, used once. The check is the sum of what the plan read."""
+def keep_plan(job, acct, state):
+    """Saved for 5 minutes, used once. The check is new for every plan; state is the sum of what it read."""
+    check = secrets.token_hex(8)
     try:
         os.makedirs(os.path.join(RUNS, "plans"), mode=0o700, exist_ok=True)
         with open(os.path.join(RUNS, "plans", check + ".json"), "w") as f:
-            json.dump({"job": job, "account": acct, "at": time.time()}, f)
+            json.dump({"job": job, "account": acct, "at": time.time(), "state": state}, f)
     except OSError as e:
         raise Stop("Could not save the plan (%s)." % e.strerror)
     FINAL["check"] = check
+    return check
 
 
-def use_plan(job, c, acct, check):
+def use_plan(job, c, acct, state):
     path = os.path.join(RUNS, "plans", c.check + ".json")
     try:
         with open(path) as f:
             p = json.load(f)
         os.remove(path)                     # once only, whatever happens next
         fresh = time.time() - float(p["at"]) <= PLAN_LIFE
-        if p["job"] != job:
+        if p["job"] != job or not p["state"]:
             raise KeyError
     except (OSError, ValueError, KeyError, TypeError):
         raise Stop("No plan has the check %s. Run plan again and use the check it prints." % c.check)
@@ -72,7 +74,7 @@ def use_plan(job, c, acct, check):
         raise Stop("That plan is more than 5 minutes old. Run plan again.")
     if p["account"] != acct:
         raise Stop("That plan was made on a different account than this API key is on. Nothing was changed.")
-    if check != c.check:
+    if state != p["state"]:
         raise Stop("Something changed since the plan, so nothing was changed. Run plan again.")
 
 
@@ -179,7 +181,7 @@ def norm(k, v):
             return v
     if k in ("cname", "dname", "exchange", "target"):
         return str(v).strip().rstrip(".").lower()
-    return int(v) if isinstance(v, float) and v == int(v) else v
+    return v
 
 
 def same(a, b):
@@ -233,17 +235,21 @@ def survey(c):
     s["a"] = records(s["src"]["id"], c.zone)
     s["b"] = records(s["dst"]["id"], c.to_zone) if s["dst"] else []
     s["kinds"], s["todo"], s["left"], s["skipped"] = compare(s["a"], s["b"])
-    s["check"] = digest(s["account"], c.zone, c.view, c.to_zone, c.to_view or c.view, s["src"]["id"], s["a"],
+    s["state"] = digest(s["account"], c.zone, c.view, c.to_zone, c.to_view or c.view, s["src"]["id"], s["a"],
                         s["dst"] and s["dst"]["id"], s["b"])
     return s
 
 
 def zone_plan(c):
     s = survey(c)
-    lines = [("zone", "ok", ("DNS zone %s is already there: records are added to it" if s["dst"] else
-                             "DNS zone %s will be made") % where(c))]
+    lines = [("zone", "skip" if s["dst"] and JSON_OUT else "ok", ("DNS zone %s is already there: records are added "
+                                                                 "to it" if s["dst"] else "DNS zone %s will be made")
+              % where(c))]
+    if JSON_OUT:                            # every write the copy makes; text shows a line per type instead
+        lines += [("record", "ok", "Adds %s %s %s" % (r["type"], full(r["name"], c.to_zone), " ".join(
+            str(v) for v in r["rdata"].values()))) for r in s["todo"]]
     for t, (n, there, alone) in sorted(s["kinds"].items()):
-        lines.append(("record", "ok" if n else "skip", "%s: %d to copy%s%s" % (
+        lines.append(("record", "ok" if n and not JSON_OUT else "skip", "%s: %d to copy%s%s" % (
             t, n, ", %d already there" % there if there else "", ", %d left alone" % alone if alone else "")))
     lines += [("record", "skip", "Left alone: %s %s is already there with different data"
                % (r["type"], full(r["name"], c.to_zone))) for r in s["left"]]
@@ -252,17 +258,17 @@ def zone_plan(c):
     lines.append(("zone", "skip", "Not copied: the zone's SOA, its own name servers, DNSSEC, primaries, access "
                   "rules and name server groups. The zone it goes to keeps its own."))
     listed(lines)
-    keep_plan("zone", s["account"], s["check"])
+    check = keep_plan("zone", s["account"], s["state"])
     if not JSON_OUT:
         print("Copy it within 5 minutes with: ./niosx zone copy --zone %s --view %s --to-zone %s --to-view %s "
-              "--check %s" % (c.zone, c.view, c.to_zone, c.to_view or c.view, s["check"]))
+              "--check %s" % (c.zone, c.view, c.to_zone, c.to_view or c.view, check))
     return True, ""
 
 
 def zone_copy(c):
     needs_ticket(c)
     s = survey(c)
-    use_plan("zone", c, s["account"], s["check"])
+    use_plan("zone", c, s["account"], s["state"])
     run = new_run("zone", c.to_zone, c.to_view or c.view, s["account"], c.ticket or "",
                   source="%s in view %s" % (c.zone, c.view))
     step = "zone"
@@ -325,8 +331,9 @@ def value_of(rtype, value):
         return {"address": str(ip)}
     if rtype in ("CNAME", "PTR") and re.fullmatch(NAME, value):
         return {"cname" if rtype == "CNAME" else "dname": value}
-    if rtype == "MX" and len(value.split()) == 2 and value.split()[0].isdigit() and re.fullmatch(NAME, value.split()[1]):
-        return {"preference": int(value.split()[0]), "exchange": value.split()[1]}
+    pref, _, host = value.partition(" ")
+    if rtype == "MX" and pref.isdigit() and int(pref) <= 65535 and re.fullmatch(NAME, host.strip()):
+        return {"preference": int(pref), "exchange": host.strip()}
     if rtype == "TXT" and 0 < len(value) <= 255:
         return {"text": value}
     raise ValueError
@@ -340,8 +347,9 @@ def one(what, path, name, field="name"):
     return found[0]
 
 
-def item(row, seen):
-    """One row of the file: plain words, the kind to create, its body, and what makes it the same as another."""
+def item(row, seen, reads):
+    """One row of the file: plain words, the kind to create, its body, what makes it the same as another, and
+    the name it takes in a zone. What it read goes in reads, for the plan's state."""
     if len(row) != 5:
         raise ValueError("it needs 5 fields: kind,where,name,type,value")
     kind, place, name, rtype, value = (x.strip() for x in row)
@@ -357,25 +365,31 @@ def item(row, seen):
             data = value_of(rtype, value)
         except ValueError:
             raise ValueError("value %s is not a valid %s value" % (value, rtype))
-        if place not in seen:
-            seen[place] = one("DNS zone", "dns/auth_zone", place.lower().rstrip("."), "fqdn")
-        zone, name = seen[place], name.lower().lstrip("@")
+        if ("zone", place) not in seen:
+            seen["zone", place] = one("DNS zone", "dns/auth_zone", place.lower().rstrip("."), "fqdn")
+        zone, name = seen["zone", place], name.lower().lstrip("@")
         if zone.get("primary_type") != "cloud":
             raise ValueError("%s is not a primary cloud zone" % place)
-        there = rows("the records", DDI + "dns/record", _filter='zone=="%s" and name_in_zone=="%s" and type=="%s"'
-                     % (zone["id"], name, rtype))
-        if any(all(norm(k, v) == norm(k, (r.get("rdata") or {}).get(k)) for k, v in data.items()) for r in there):
+        there = shared.every("the records", DDI + "dns/record", _filter='zone=="%s" and name_in_zone=="%s"'
+                             % (zone["id"], name))
+        reads.append(there)
+        if any(r.get("type") == rtype and all(norm(k, v) == norm(k, (r.get("rdata") or {}).get(k))
+                                              for k, v in data.items()) for r in there):
             raise ValueError("it is already there")
+        if there and (rtype == "CNAME" or any(r.get("type") == "CNAME" for r in there)):
+            raise ValueError("a CNAME must be the only record at its name, and %s already has %s" % (
+                full(name or "@", place.rstrip(".")), " and ".join(sorted({r.get("type") or "?" for r in there}))))
         body = {"zone": zone["id"], "name_in_zone": name, "type": rtype, "rdata": data}
         return ("%s %s -> %s" % (rtype, full(name or "@", place.rstrip(".")), value), "dns/record", body,
-                (zone["id"], name, rtype, json.dumps({k: norm(k, v) for k, v in data.items()}, sort_keys=True)))
+                (zone["id"], name, rtype, json.dumps({k: norm(k, v) for k, v in data.items()}, sort_keys=True)),
+                (zone["id"], name))
     if kind not in ("block", "reserve"):
         raise ValueError("kind must be record, block or reserve")
     if rtype:
         raise ValueError("leave type empty for a " + kind)
-    if place not in seen:
-        seen[place] = one("IP space", "ipam/ip_space", place)
-    space = seen[place]["id"]
+    if ("space", place) not in seen:
+        seen["space", place] = one("IP space", "ipam/ip_space", place)
+    space = seen["space", place]["id"]
     try:
         net = ipaddress.ip_network(value) if kind == "block" else ipaddress.ip_address(value)
     except ValueError:
@@ -394,9 +408,10 @@ def item(row, seen):
         body, text = {"address": str(net), "space": space}, "Reserved address %s in %s" % (net, place)
         if name:
             body["comment"] = name
+    reads.append(there)
     if there:
         raise ValueError("it is already there")
-    return text, KINDS[kind], body, (space, kind, str(net))
+    return text, KINDS[kind], body, (space, kind, str(net)), None
 
 
 def bulk_survey(c):
@@ -413,24 +428,30 @@ def bulk_survey(c):
     if not table or len(table) > MAX_ROWS:
         raise Stop("changes/%s has %d rows. Add 1 to %d at a time." % (c.file, len(table), MAX_ROWS))
     s = {"account": account(), "items": []}
-    bad, seen, keys = [], {}, {}
+    bad, seen, keys, names, reads = [], {}, {}, {}, []
     for n, row in table:
         try:
-            text_, kind, body, same_as = item(row, seen)
+            text_, kind, body, same_as, at = item(row, seen, reads)
         except ValueError as e:
             bad.append("Row %d: %s." % (n, e))
             continue
         if same_as in keys:
             bad.append("Row %d: the same as row %d." % (n, keys[same_as]))
             continue
+        if at in names and "CNAME" in (body["type"], names[at][1]):
+            bad.append("Row %d: the same name as row %d, and a CNAME must be the only record at its name."
+                       % (n, names[at][0]))
+            continue
         keys[same_as] = n
+        if at:
+            names.setdefault(at, (n, body["type"]))
         s["items"].append((text_, kind, body))
     for line in bad[:SHOWN]:
         say("row", "fail", line)
     if bad:
         raise Stop("%d of %d rows cannot be added, so nothing will be. Fix %s and plan again."
                    % (len(bad), len(table), "them" if len(bad) > 1 else "it"))
-    s["check"] = digest(s["account"], c.file, text, s["items"])
+    s["state"] = digest(s["account"], c.file, text, s["items"], reads)
     return s
 
 
@@ -441,18 +462,17 @@ def counts(items):
 
 def bulk_plan(c):
     s = bulk_survey(c)
-    listed([("add", "ok", "%s: %d to add" % w) for w in counts(s["items"])] +
-           [("add", "skip", "Adds " + i[0]) for i in s["items"]])
-    keep_plan("bulk", s["account"], s["check"])
+    listed([("add", "ok", "Adds " + i[0]) for i in s["items"]])
+    check = keep_plan("bulk", s["account"], s["state"])
     if not JSON_OUT:
-        print("Add it within 5 minutes with: ./niosx bulk apply --file %s --check %s" % (c.file, s["check"]))
+        print("Add it within 5 minutes with: ./niosx bulk apply --file %s --check %s" % (c.file, check))
     return True, ""
 
 
 def bulk_apply(c):
     needs_ticket(c)
     s = bulk_survey(c)
-    use_plan("bulk", c, s["account"], s["check"])
+    use_plan("bulk", c, s["account"], s["state"])
     run = new_run("bulk", c.file, "", s["account"], c.ticket or "")
     try:
         for n, (text, kind, body) in enumerate(s["items"], 1):
