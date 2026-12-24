@@ -1,0 +1,10 @@
+{
+  "dns_parent": "lab.example.com",
+  "dns_view": "default",
+  "names": ["www", "mail", "app", "vpn", "files"],
+  "blocks": {
+    "Americas": "10.0.0.0/16",
+    "Europe": "10.16.0.0/16",
+    "Asia Pacific": "10.32.0.0/16"
+  }
+}
