@@ -9,6 +9,8 @@
 #   ./niosx ready    [vmid]           check a demo before a meeting
 #   ./niosx show     [vmid]           offline demo steps
 #   ./niosx demo     plan|build|clear|status   build a customer demo, clear what it made
+#   ./niosx zone     plan|copy|clear|status    copy a DNS zone in one account, clear what it added
+#   ./niosx bulk     plan|apply|clear|status   add many from a file in changes/, clear what it added
 #   ./niosx test                      run the stubbed test suite
 #
 # Each subcommand is a thin pass-through; run any of them with --help.
@@ -51,6 +53,21 @@ NIOS-X on Proxmox.
         DNS names. Clear removes exactly what that run made. Start with plan.
         --vmid names a server you already built, to answer a DNS query.
 
+  ./niosx zone plan|copy --zone NAME [--view V] --to-zone NAME [--to-view V]
+  ./niosx zone clear --run RUN-ID [--dry-run]
+  ./niosx zone status
+        Copy a DNS zone's records to a new name or view in the same account.
+        It only adds. Plan first; copy needs the --check plan printed, within
+        5 minutes. --ticket REF tags what it makes (needed when config.env
+        says REQUIRE_TICKET=yes). Clear removes exactly what that run added.
+
+  ./niosx bulk plan|apply --file NAME.csv
+  ./niosx bulk clear --run RUN-ID [--dry-run]
+  ./niosx bulk status
+        Add up to 500 DNS records, address blocks and reserved addresses from
+        changes/NAME.csv (columns kind,where,name,type,value). One bad row
+        stops the plan. Same --check, --ticket and clear as zone.
+
   ./niosx list
         Show your VMs and how they line up with the Portal.
 
@@ -70,6 +87,7 @@ case "$cmd" in
   check|status)    exec "$HERE/scripts/check-niosx.sh" "$@" ;;
   ready|show)      exec "$HERE/scripts/$cmd-niosx.sh" "$@" ;;
   demo)            exec python3 "$HERE/scripts/demo-niosx.py" "$@" ;;
+  zone|bulk)       exec python3 "$HERE/scripts/change-niosx.py" "$cmd" "$@" ;;
   list)            exec "$HERE/scripts/list-niosx.sh" "$@" ;;
   test)            exec "$HERE/tests/run-all.sh" "$@" ;;
   ""|-h|--help)    usage; exit 0 ;;
