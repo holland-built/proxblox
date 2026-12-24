@@ -207,7 +207,7 @@ reserve,lab-space,printer,,198.51.100.10
 
 `record` adds a DNS record (A, AAAA, CNAME, PTR, TXT or MX) to a primary
 cloud zone. `block` adds an address block to an IP space, `reserve`
-reserves one address there; their `name` is the block name or the
+reserves one address there (it must sit inside a subnet); their `name` is the block name or the
 address comment. Up to 500 rows. It only adds, in file order.
 
 ```bash

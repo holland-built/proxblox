@@ -99,8 +99,9 @@ def make(run, step, kind, text, body, ticket):
     if 400 <= code < 500:                   # a plain refusal: it was not made
         run["made"].remove(entry)
         save(run)
+        why = next((e.get("message") for e in data.get("error") or [] if isinstance(e, dict)), "") or ""
         raise Stop(text + (" is already there, so it was left alone." if code == 409 else
-                           " was refused by the Portal (%d)." % code))
+                           " was refused by the Portal (%d%s)." % (code, ": " + str(why)[:200] if why else "")))
     if code not in (200, 201) or not oid:
         raise Stop("%s got no clear answer from the Portal (%s). Clear will look for it." % (text, code or "none"))
     entry["id"] = oid
@@ -407,6 +408,14 @@ def item(row, seen, reads):
         if name:
             body["name"] = name
     else:
+        if ("subnets", space) not in seen:       # the Portal keeps a reserved address only inside a subnet
+            seen["subnets", space] = shared.every("the networks in " + place, DDI + "ipam/subnet",
+                                                  _filter='space=="%s"' % space, _fields="id,address,cidr")
+            reads.append(seen["subnets", space])
+        if not any(net in ipaddress.ip_network("%s/%s" % (s.get("address"), s.get("cidr")), strict=False)
+                   for s in seen["subnets", space] if s.get("address") and s.get("cidr") is not None):
+            raise ValueError("%s is in no network (subnet) in %s; the Portal reserves an address only inside one"
+                             % (net, place))
         there = rows("the addresses", DDI + "ipam/address", _filter='space=="%s" and address=="%s"' % (space, net))
         body, text = {"address": str(net), "space": space}, "Reserved address %s in %s" % (net, place)
         if name:

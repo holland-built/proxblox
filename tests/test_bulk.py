@@ -2,7 +2,7 @@
 """./niosx bulk against a pretend Portal. Run: python3 tests/test_bulk.py
 
 The Portal holds zone example.com with www A 192.0.2.10, and IP space lab-space with the block
-198.51.100.0/25 and the reserved address 198.51.100.5. Files go in a temp changes/ folder.
+198.51.100.0/25, the subnet 198.51.100.0/26 inside it and the reserved address 198.51.100.5. Files go in a temp changes/ folder.
 """
 import os, subprocess, sys
 
@@ -23,7 +23,8 @@ THERE = {"dns/auth_zone/500": {"fqdn": "example.com", "view": "dns/view/1", "pri
                             "rdata": {"address": "192.0.2.10"}},
          "ipam/ip_space/700": {"name": "lab-space"},
          "ipam/address_block/701": {"space": "ipam/ip_space/700", "address": "198.51.100.0", "cidr": 25},
-         "ipam/address/702": {"space": "ipam/ip_space/700", "address": "198.51.100.5"}}
+         "ipam/address/702": {"space": "ipam/ip_space/700", "address": "198.51.100.5"},
+         "ipam/subnet/703": {"space": "ipam/ip_space/700", "address": "198.51.100.0", "cidr": 26}}
 
 
 def bulk(ws, *args, **env):
@@ -55,6 +56,15 @@ def texts(steps):
 @test("changes/ is ignored by git, so a file there is never committed")
 def _(ws):
     same(subprocess.run(["git", "check-ignore", "-q", "changes/new.csv"], cwd=REPO).returncode, 0, "ignored")
+
+
+@test("a reserved address outside every subnet fails the plan: the Portal keeps one only inside a subnet")
+def _(ws):
+    setup(ws, HEAD + "reserve,lab-space,printer,,198.51.100.100\n")
+    rc, out = bulk(ws, "plan", "--file", "new.csv")
+    same(rc != 0, True, "plan fails")
+    same("in no network (subnet)" in out, True, "says why")
+    same(sent(ws, "POST"), [], "no write")
 
 
 @test("plan checks every row, sends no write, and ends with its check")
