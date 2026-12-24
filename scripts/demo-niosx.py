@@ -177,7 +177,6 @@ def zone_body(c):
     if not view:
         raise Stop("DNS view %s was not found." % TEMPLATE["dns_view"])
     body = {"fqdn": c.zone, "view": view[0]["id"], "primary_type": "cloud"}
-    c.ns = ""
     if c.server:        # the server must be in the Portal with DNS running, or the names would never answer
         host = rows("the NIOS-X server", "/api/infra/v1/detail_hosts", _filter='display_name=="%s"' % c.server)
         try:
@@ -188,7 +187,6 @@ def zone_body(c):
         if len(dns) != 1:
             raise Stop("%s is not running DNS in the Portal. Check it with ./niosx ready." % c.server)
         body["internal_secondaries"] = [{"host": dns[0]["id"]}]
-        c.ns = (dns[0].get("absolute_name") or "").rstrip(".").lower()
     return body
 
 
@@ -259,8 +257,6 @@ def build(c):
             entry = {"step": step, "kind": kind, "mark": "%s-%d" % (run["run"], n), "text": text, "id": ""}
             body = dict(body(ids), tags={"Site": c.name, "Region": c.region, "Owner": c.owner,
                                          "niosx_demo": entry["mark"]})
-            if kind == "dns/auth_zone":             # the server this run named: only its NS is the zone's own
-                entry["ns"] = c.ns
             run["made"].append(entry)
             save(run)                               # on record before the create is sent
             code, data = portal("POST", DDI + kind, body)
@@ -302,8 +298,8 @@ def build(c):
 
 
 def strangers(obj, oid, ours):
-    """What sits inside this object that the run did not make. A zone's own records are its SOA, and
-    the NS for the server this run named: nothing else, whenever it was added."""
+    """What sits inside this object that the run did not make. A zone's own records are the apex SOA and
+    NS the Portal made itself (source SYSTEM only): nothing else, whenever it was added."""
     inside = [r for child, field in INSIDE.get(obj["kind"], [])
               for r in rows("what is inside it", DDI + child, _filter='%s=="%s"' % (field, oid))]
     if obj["kind"] == "dns/auth_zone":      # every zone: read it, then look for zones under it in its view
@@ -318,10 +314,8 @@ def strangers(obj, oid, ours):
             raise Stop("Could not read %s (the Portal answered %s), so it was left alone."
                        % (obj["text"], code or "nothing"))
 
-    def own(r):
-        target = ((r.get("rdata") or {}).get("dname") or "").rstrip(".").lower()
-        return not r.get("name_in_zone") and (r.get("type") == "SOA" or
-                                              r.get("type") == "NS" and target == obj.get("ns") != "")
+    def own(r):     # the Portal marks the records a zone makes itself SYSTEM; nobody else can add one
+        return not r.get("name_in_zone") and r.get("type") in ("SOA", "NS") and r.get("source") == ["SYSTEM"]
     return [" ".join(filter(None, [r.get("type"), r.get("absolute_name_spec") or r.get("fqdn")
                                    or "%s/%s" % (r.get("address"), r.get("cidr"))])).rstrip(".")
             for r in inside if r.get("id") not in ours and not own(r)]

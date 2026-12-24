@@ -65,11 +65,10 @@ elif method == "POST":
     st["n"] += 1
     oid = "%s/%d" % (kind, st["n"])
     st["live"][oid] = made
-    if kind == "dns/auth_zone":      # a zone makes its own SOA, and an NS for each server it names
-        st["own"]["dns/record/soa-%d" % st["n"]] = {"zone": oid, "type": "SOA", "name_in_zone": ""}
-        if made.get("internal_secondaries"):
-            st["own"]["dns/record/ns-%d" % st["n"]] = {"zone": oid, "type": "NS", "name_in_zone": "",
-                                                       "rdata": {"dname": "ns1.lab.example.com."}}
+    if kind == "dns/auth_zone":      # a zone makes its own SOA and NS
+        for t in ("SOA", "NS"):      # as the real Portal does, with or without a server named
+            st["own"]["dns/record/%s-%d" % (t.lower(), st["n"])] = {"zone": oid, "type": t, "name_in_zone": "",
+                                                                  "source": ["SYSTEM"]}
         if env("STUB_ZONE_GUEST"):
             st["live"]["dns/record/guest"] = {"zone": oid, "type": "NS", "name_in_zone": "",
                                               "absolute_name_spec": made["fqdn"] + ".",
