@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Stub dig. STUB_DIG is the answer (default: the first demo name's address).
+[ -n "${STUB_LOG:-}" ] && echo "DIG $*" >> "$STUB_LOG"
+echo "${STUB_DIG-10.0.0.10}"

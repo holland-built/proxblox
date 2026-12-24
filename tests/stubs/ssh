@@ -30,7 +30,7 @@ case "$args" in
           else cfg=""
         fi
       fi
-      [ -n "$cfg" ] || exit 1
+      [ -n "$cfg" ] || { echo "Configuration file 'nodes/stub/qemu-server/0.conf' does not exist" >&2; exit 1; }
       printf '%s\n' "$cfg"; exit 0 ;;
   *"qm status"*)          log "QM-STATUS"; echo "status: ${STUB_QM_STATUS:-stopped}"; exit 0 ;;
 esac

@@ -59,6 +59,11 @@ esac
 case "$url" in
   */services) body=${STUB_SERVICES-$body} ;;
 esac
+# STUB_PORTAL=1: a pretend Portal that remembers what was made (tests/fake_portal.py)
+if [ "${STUB_PORTAL:-0}" = 1 ]; then
+  reply=$(python3 "$(dirname "$0")/../fake_portal.py" "$@")
+  code=${reply%%$'\n'*}; body=${reply#*$'\n'}
+fi
 [ "$code" != 401 ] || body=""
 [ "${STUB_APPS_FAIL:-0}" = 1 ] && exit 7
 if [ "$only_code" = 1 ]; then

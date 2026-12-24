@@ -39,6 +39,7 @@ class Workspace:
         e["NIOSX_STATE_DIR"] = os.path.join(self.dir, "teardown")
         e["NIOSX_HOSTS_JSON"] = self.hosts_json
         e["NIOSX_PENDING_DIR"] = self.pending_dir
+        e["NIOSX_RUNS_DIR"] = os.path.join(self.dir, "runs")
         e["STUB_LOG"] = self.log
         e["STUB_CAPTURE"] = self.capture
         e["TERM"] = "dumb"
