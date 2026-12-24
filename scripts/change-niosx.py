@@ -7,7 +7,7 @@ apply take the plan's check, refuses when anything changed since or the plan is 
 5 minutes old, and only adds. Each object goes into the run record before its create is sent, under a
 niosx_change tag only it carries, so clear can find and remove it, newest first.
 """
-import argparse, csv, hashlib, io, ipaddress, itertools, json, os, re, secrets, subprocess, time
+import argparse, csv, hashlib, io, ipaddress, itertools, json, os, re, secrets, stat, subprocess, time
 
 import portal as shared
 from portal import DDI, ENV, FINAL, HERE, JSON_OUT, RUNS, Parser, Stop, account, matching, portal, rows, save, say, words
@@ -429,7 +429,11 @@ def item(row, seen, reads):
 def bulk_survey(c):
     """Read the file and check every row against the Portal. One bad row fails the plan."""
     try:
-        with open(os.path.join(CHANGES, c.file), newline="") as f:
+        fd = os.open(os.path.join(CHANGES, c.file), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        if not stat.S_ISREG(os.fstat(fd).st_mode):     # a link or anything but a plain file is refused
+            os.close(fd)
+            raise OSError(0, "not a plain file")
+        with os.fdopen(fd, newline="") as f:
             text = f.read()
         table = list(csv.reader(io.StringIO(text)))
     except (OSError, csv.Error, UnicodeDecodeError) as e:

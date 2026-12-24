@@ -67,6 +67,15 @@ def _(ws):
     same(sent(ws, "POST"), [], "no write")
 
 
+@test("a file in changes/ that is a link is refused, even one pointing at a good file")
+def _(ws):
+    setup(ws, GOOD, name="real.csv")
+    os.symlink(os.path.join(ws.dir, "changes", "real.csv"), os.path.join(ws.dir, "changes", "new.csv"))
+    rc, out = bulk(ws, "plan", "--file", "new.csv")
+    same(rc != 0, True, "plan fails")
+    same(sent(ws, "POST"), [], "no write")
+
+
 @test("plan checks every row, sends no write, and ends with its check")
 def _(ws):
     setup(ws)
