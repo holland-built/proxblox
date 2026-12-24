@@ -49,6 +49,7 @@ NIOS-X on Proxmox.
   ./niosx demo status
         Build a customer demo in the Portal: a site, an address block and
         DNS names. Clear removes exactly what that run made. Start with plan.
+        --vmid names a server you already built, to answer a DNS query.
 
   ./niosx list
         Show your VMs and how they line up with the Portal.
