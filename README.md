@@ -22,6 +22,11 @@ pick. It takes 5 to 10 minutes and you never log in to a console.
 | `./niosx demo build --name <call> --region <region> [--vmid N]` | Build the demo: a site, an address block and DNS names. `--vmid` names a server you built, to prove the names answer |
 | `./niosx demo clear --run <run-id> --dry-run` | Show what clearing that demo would remove |
 | `./niosx demo status` | List the demos you have not cleared |
+| `./niosx zone plan --zone <name> --to-zone <name> [--to-view V]` | List what copying a DNS zone would add, in the same account. It adds nothing |
+| `./niosx zone copy ... --check <sum>` | Copy the records the plan listed. It only adds |
+| `./niosx zone clear --run <run-id> --dry-run` | Show what clearing that copy would remove |
+| `./niosx bulk plan --file <name>.csv` | Check every row of `changes/<name>.csv` and list what it adds. It adds nothing |
+| `./niosx bulk apply --file <name>.csv --check <sum>` | Add the rows the plan listed |
 | `./niosx list` | Compare your VMs, the Portal and Terraform |
 | `./niosx check [vmid] [--finish]` | Pick up nodes you built with `--no-wait` |
 | `./niosx teardown <vmid> --dry-run` | Show what a teardown would remove |
@@ -155,6 +160,66 @@ Reading the Portal cannot confirm write access.
 
 Exit codes are 0 for READY, 1 for NOT READY and 2 for bad arguments or
 a missing config.env.
+
+</details>
+
+<details>
+<summary><b>Copy a DNS zone</b></summary>
+
+```bash
+# list what the copy adds; it prints a check
+./niosx zone plan --zone example.com --to-zone copy.example.com
+# copy within 5 minutes, with that check and your ticket number
+./niosx zone copy --zone example.com --to-zone copy.example.com --check <sum> --ticket CHG-1
+# undo it: look first, then remove
+./niosx zone clear --run <run-id> --dry-run
+./niosx zone clear --run <run-id> --ticket CHG-1
+```
+
+Only primary cloud zones, up to 5,000 records, inside one account. Types
+A, AAAA, CNAME, PTR, NS, DNAME, TXT, MX, SRV and CAA keep their data, TTL,
+on/off state, comment and your own tags. The SOA, the zone's own name
+servers and zone settings are not copied. A record already there is left
+as it is, and one with different data is left alone and named. The
+original zone is only read.
+
+Copy refuses when anything changed since the plan. Set `REQUIRE_TICKET=yes`
+in `config.env` to refuse a copy, apply or clear without `--ticket`. Clear removes
+only what that run added, newest first, and stops at anything it did not
+make. It never removes a zone that was there before. A create that got no
+clear answer stops clear until it shows up; only `--forget <mark>` drops it,
+and only when you know it never landed.
+
+</details>
+
+<details>
+<summary><b>Add many from a file</b></summary>
+
+Put a file in `changes/` (git-ignored, so real names stay on your machine):
+
+```csv
+kind,where,name,type,value
+record,example.com,app,A,192.0.2.20
+record,example.com,@,MX,10 mail.example.com.
+block,lab-space,branch,,198.51.100.128/25
+reserve,lab-space,printer,,198.51.100.10
+```
+
+`record` adds a DNS record (A, AAAA, CNAME, PTR, TXT or MX) to a primary
+cloud zone. `block` adds an address block to an IP space, `reserve`
+reserves one address there; their `name` is the block name or the
+address comment. Up to 500 rows. It only adds, in file order.
+
+```bash
+# check every row; one bad row stops the plan and each is named
+./niosx bulk plan --file new.csv
+# add within 5 minutes, with that check
+./niosx bulk apply --file new.csv --check <sum> --ticket CHG-1
+# undo it
+./niosx bulk clear --run <run-id> --dry-run
+```
+
+`--check`, `--ticket`, `REQUIRE_TICKET` and clear work as for zone copy.
 
 </details>
 

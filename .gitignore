@@ -20,3 +20,6 @@ __pycache__/
 # Editor and agent folders
 .claude/settings.local.json
 .orca/
+
+# Files for ./niosx bulk: real names and addresses, never committed
+changes/

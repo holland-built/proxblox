@@ -10,13 +10,25 @@ then the JSON body. What it holds lives in portal.json beside the stub log.
   STUB_ZONE_GUEST=1     someone else adds an NS to a new zone the moment it is made
   STUB_PORTAL_FAIL      "<how> <METHOD> <path>", for calls that start so. <how> is
                         a code to answer with, "lost" (made, but no reply comes
-                        back) or "noid" (made, but the reply names no id)
+                        back), "noid" (made, but the reply names no id) or
+                        "vanish" (the reply names an id, but nothing is kept),
+                        "alter" (kept with its TTL one more than was sent),
+                        "squat" (kept under the name moved-<name>, while someone
+                        else's record with another TTL takes the name it asked for) or
+                        "garbled" (a list answers 200 with a body that is not JSON)
+  STUB_PAGE_FAIL        a list read from this _offset on answers 500
+  STUB_PAGE_CAP         a list page holds at most this many, whatever _limit asks
+
+DNS views are found by name: default (dns/view/1) and lab (dns/view/2), unless
+portal.json holds its own "views" (name -> id). Lists
+come in id order and honour _limit and _offset, as the real ones do.
 """
 import json, os, re, sys
 
 args, env = sys.argv[1:], os.environ.get
 method = args[args.index("-X") + 1] if "-X" in args else "GET"
 path = "/" + next(a for a in args if a.startswith("https://")).split("/", 3)[3]
+query = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--data-urlencode")
 flt = next((a for a in args if a.startswith(("_filter=", "_tfilter="))), "=")
 terms = re.findall(r'(\w+)(==|~)"([^"]*)"', flt)          # field=="value", or field~"part of it"
 DDI = "/api/ddi/v1/"
@@ -46,7 +58,11 @@ elif "detail_hosts" in path and env("STUB_HOST_REGISTERED"):
 elif kind == "dns/host" and not env("STUB_NO_DNS"):
     body = {"results": [{"id": "dns/host/1", "address": terms[0][2], "absolute_name": "ns1.lab.example.com."}]}
 elif kind == "dns/view":
-    body = {"results": [{"id": "dns/view/1"}]}
+    views = st.get("views") or {"default": "dns/view/1", "lab": "dns/view/2"}
+    wanted = [v for k, op, v in terms if k == "name"] or list(views)
+    body = {"results": [{"id": views[v], "name": v} for v in wanted if v in views]}
+elif method == "GET" and path.startswith(DDI) and int(query.get("_offset", 0)) >= int(env("STUB_PAGE_FAIL", 10**9)):
+    code = 500
 elif method == "GET" and kind.count("/") == 2:           # one object, by its id
     code, body = (200, {"result": dict(st["live"][kind], id=kind)}) if kind in st["live"] else (404, {})
 elif method == "GET" and path.startswith(DDI) and terms:
@@ -54,6 +70,9 @@ elif method == "GET" and path.startswith(DDI) and terms:
     found = [dict(o, id=i) for i, o in dict(st["live"], **st["own"]).items() if i.rsplit("/", 1)[0] == kind
              and all(v == f.get(k) if op == "==" else v in f.get(k, "")
                      for f in [o.get("tags", {}) if flt.startswith("_t") else o] for k, op, v in terms)]
+    found.sort(key=lambda o: o["id"])
+    start = int(query.get("_offset", 0))
+    found = found[start:start + min(int(query.get("_limit", 10**9)), int(env("STUB_PAGE_CAP", 10**9)))]
     body = {"results": found} if found else {}
 elif method == "POST":
     made = json.loads(args[args.index("-d") + 1])
@@ -61,10 +80,17 @@ elif method == "POST":
     runs = env("NIOSX_RUNS_DIR")
     marks = [o["mark"] for f in os.listdir(runs) if f.endswith(".json")
              for o in json.load(open(os.path.join(runs, f)))["made"]]
-    st["on_record"].append(made["tags"]["niosx_demo"] in marks)
+    tags = made.get("tags") or {}
+    st["on_record"].append((tags.get("niosx_demo") or tags.get("niosx_change")) in marks)
     st["n"] += 1
     oid = "%s/%d" % (kind, st["n"])
-    st["live"][oid] = made
+    if hit and how == "alter":
+        made["ttl"] = made.get("ttl", 0) + 1
+    if hit and how == "squat":
+        st["live"]["%s/squat-%d" % (kind, st["n"])] = dict(made, ttl=made.get("ttl", 0) + 1, tags={})
+        made = dict(made, name_in_zone="moved-" + made["name_in_zone"])
+    if not (hit and how == "vanish"):
+        st["live"][oid] = made
     if kind == "dns/auth_zone":      # a zone makes its own SOA and NS
         for t in ("SOA", "NS"):      # as the real Portal does, with or without a server named
             st["own"]["dns/record/%s-%d" % (t.lower(), st["n"])] = {"zone": oid, "type": t, "name_in_zone": "",
@@ -74,7 +100,7 @@ elif method == "POST":
                                               "absolute_name_spec": made["fqdn"] + ".",
                                               "rdata": {"dname": "ns.elsewhere.example.net."}}
     code, body = 201, {"result": {"id": oid}}
-    if hit:
+    if hit and how not in ("vanish", "alter", "squat"):
         code, body = (0, {}) if how == "lost" else (201, {})
 elif method == "DELETE":
     code = 204 if st["live"].pop(kind, None) is not None else 404
@@ -82,4 +108,4 @@ elif method == "DELETE":
 with open(store, "w") as f:
     json.dump(st, f)
 print(code)
-print(json.dumps(body))
+print("<html>not json" if hit and how == "garbled" and query else json.dumps(body))
