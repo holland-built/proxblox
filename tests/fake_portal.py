@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""A pretend Portal for the curl stub (STUB_PORTAL=1). Prints the HTTP code,
+then the JSON body. What it holds lives in portal.json beside the stub log.
+
+  STUB_ACCOUNT          the account the key is on (default acct-1)
+  STUB_HTTP             answer every call with this code
+  STUB_HOST_REGISTERED  the saved server is in the Portal, at STUB_HOST_IP
+  STUB_NO_DNS=1         that server has no DNS service
+  STUB_SWAP_KEY=1       the saved API key is replaced right after the account check
+  STUB_ZONE_GUEST=1     someone else adds an NS to a new zone the moment it is made
+  STUB_PORTAL_FAIL      "<how> <METHOD> <path>", for calls that start so. <how> is
+                        a code to answer with, "lost" (made, but no reply comes
+                        back) or "noid" (made, but the reply names no id)
+"""
+import json, os, re, sys
+
+args, env = sys.argv[1:], os.environ.get
+method = args[args.index("-X") + 1] if "-X" in args else "GET"
+path = "/" + next(a for a in args if a.startswith("https://")).split("/", 3)[3]
+flt = next((a for a in args if a.startswith(("_filter=", "_tfilter="))), "=")
+terms = re.findall(r'(\w+)(==|~)"([^"]*)"', flt)          # field=="value", or field~"part of it"
+DDI = "/api/ddi/v1/"
+kind = path[len(DDI):]
+store = os.path.join(os.path.dirname(os.environ["STUB_LOG"]), "portal.json")
+try:
+    with open(store) as f:
+        st = json.load(f)
+except OSError:
+    st = {"n": 0, "live": {}, "own": {}, "on_record": []}
+with open(os.environ["STUB_LOG"], "a") as f:
+    f.write("%s %s\n" % (method, path))
+
+code, body = 200, {}
+how, _, what = env("STUB_PORTAL_FAIL", "").partition(" ")
+hit = bool(what) and ("%s %s" % (method, path)).startswith(what)
+if env("STUB_HTTP"):
+    code = int(env("STUB_HTTP"))
+elif hit and how.isdigit():
+    code = int(how)
+elif path == "/v2/current_user":
+    body = {"result": {"account_id": env("STUB_ACCOUNT", "acct-1")}}
+    if env("STUB_SWAP_KEY"):
+        open(env("NIOSX_SECRETS"), "w").write('infoblox_api_key = "SOMEONE-ELSES-KEY"\n')
+elif "detail_hosts" in path and env("STUB_HOST_REGISTERED"):
+    body = {"results": [{"id": "h1", "display_name": terms[0][2], "ip_address": env("STUB_HOST_IP", "10.0.0.9")}]}
+elif kind == "dns/host" and not env("STUB_NO_DNS"):
+    body = {"results": [{"id": "dns/host/1", "address": terms[0][2], "absolute_name": "ns1.lab.example.com."}]}
+elif kind == "dns/view":
+    body = {"results": [{"id": "dns/view/1"}]}
+elif method == "GET" and kind.count("/") == 2:           # one object, by its id
+    code, body = (200, {"result": dict(st["live"][kind], id=kind)}) if kind in st["live"] else (404, {})
+elif method == "GET" and path.startswith(DDI) and terms:
+    # the objects of this kind that match every term, by field or by tag, as the real lists do
+    found = [dict(o, id=i) for i, o in dict(st["live"], **st["own"]).items() if i.rsplit("/", 1)[0] == kind
+             and all(v == f.get(k) if op == "==" else v in f.get(k, "")
+                     for f in [o.get("tags", {}) if flt.startswith("_t") else o] for k, op, v in terms)]
+    body = {"results": found} if found else {}
+elif method == "POST":
+    made = json.loads(args[args.index("-d") + 1])
+    # was this object already in the run record when its create arrived?
+    runs = env("NIOSX_RUNS_DIR")
+    marks = [o["mark"] for f in os.listdir(runs) if f.endswith(".json")
+             for o in json.load(open(os.path.join(runs, f)))["made"]]
+    st["on_record"].append(made["tags"]["niosx_demo"] in marks)
+    st["n"] += 1
+    oid = "%s/%d" % (kind, st["n"])
+    st["live"][oid] = made
+    if kind == "dns/auth_zone":      # a zone makes its own SOA, and an NS for each server it names
+        st["own"]["dns/record/soa-%d" % st["n"]] = {"zone": oid, "type": "SOA", "name_in_zone": ""}
+        if made.get("internal_secondaries"):
+            st["own"]["dns/record/ns-%d" % st["n"]] = {"zone": oid, "type": "NS", "name_in_zone": "",
+                                                       "rdata": {"dname": "ns1.lab.example.com."}}
+        if env("STUB_ZONE_GUEST"):
+            st["live"]["dns/record/guest"] = {"zone": oid, "type": "NS", "name_in_zone": "",
+                                              "absolute_name_spec": made["fqdn"] + ".",
+                                              "rdata": {"dname": "ns.elsewhere.example.net."}}
+    code, body = 201, {"result": {"id": oid}}
+    if hit:
+        code, body = (0, {}) if how == "lost" else (201, {})
+elif method == "DELETE":
+    code = 204 if st["live"].pop(kind, None) is not None else 404
+    st["own"] = {i: o for i, o in st["own"].items() if o["zone"] != kind}
+with open(store, "w") as f:
+    json.dump(st, f)
+print(code)
+print(json.dumps(body))

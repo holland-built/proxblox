@@ -22,7 +22,11 @@ if [ -n "${STUB_LOG:-}" ]; then
   case "$*" in *" -X "*|*" -d "*|*" --request "*) echo WRITE >> "$STUB_LOG" ;; esac
 fi
 case " $* " in
-  *" -K - "*) grep -q 'Authorization: Token .' || exit 2 ;;
+  *" -K - "*)
+    header=$(cat)
+    case "$header" in *"Authorization: Token "?*) ;; *) exit 2 ;; esac
+    # never the key itself: only that a call came with some other key than the test one
+    case "$header" in *FAKE-API-KEY*) ;; *) [ -z "${STUB_LOG:-}" ] || echo OTHER-KEY >> "$STUB_LOG" ;; esac ;;
 esac
 code=${STUB_HTTP:-200}
 body='{"results":{"applications":["dfp","dns","dhcp","cdc","anycast","orpheus","msad","authn","ntp","discovery","dgw"]}}'
@@ -59,6 +63,11 @@ esac
 case "$url" in
   */services) body=${STUB_SERVICES-$body} ;;
 esac
+# STUB_PORTAL=1: a pretend Portal that remembers what was made (tests/fake_portal.py)
+if [ "${STUB_PORTAL:-0}" = 1 ]; then
+  reply=$(python3 "$(dirname "$0")/../fake_portal.py" "$@")
+  code=${reply%%$'\n'*}; body=${reply#*$'\n'}
+fi
 [ "$code" != 401 ] || body=""
 [ "${STUB_APPS_FAIL:-0}" = 1 ] && exit 7
 if [ "$only_code" = 1 ]; then

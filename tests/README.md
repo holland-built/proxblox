@@ -35,6 +35,7 @@ answers the prompt, the way a person does.
 | `STUB_HTTP` | HTTP code for the CSP key check (e.g. `401`) |
 | `STUB_APPS_FAIL=1` | make the applications API unreachable |
 | `STUB_NAME_TAKEN=1` | the tenant already has a host with that name |
+| `STUB_PORTAL=1` | A pretend Portal that remembers what was made. `tests/fake_portal.py` lists its settings |
 
 Two files record what happened: `STUB_LOG` (which steps ran, such as `RSYNC`,
 `QM-START`, `REMOTE-SCRIPT`) and `STUB_CAPTURE` (the exact script that would

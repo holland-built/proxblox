@@ -18,6 +18,10 @@ pick. It takes 5 to 10 minutes and you never log in to a console.
 | `./niosx add <vmid> <name> <services>` | Add services to a host you already have |
 | `./niosx ready [vmid]` | Check the demo before a meeting |
 | `./niosx show [vmid]` | Print an offline walk through the demo |
+| `./niosx demo plan --name <call> --region <region> [--vmid N]` | List what a demo build would make. It makes nothing |
+| `./niosx demo build --name <call> --region <region> [--vmid N]` | Build the demo: a site, an address block and DNS names. `--vmid` names a server you built, to prove the names answer |
+| `./niosx demo clear --run <run-id> --dry-run` | Show what clearing that demo would remove |
+| `./niosx demo status` | List the demos you have not cleared |
 | `./niosx list` | Compare your VMs, the Portal and Terraform |
 | `./niosx check [vmid] [--finish]` | Pick up nodes you built with `--no-wait` |
 | `./niosx teardown <vmid> --dry-run` | Show what a teardown would remove |
