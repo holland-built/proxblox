@@ -326,7 +326,7 @@ def zone_copy(c):
 def value_of(rtype, value):
     """The record's data from the file's value, or ValueError."""
     if rtype in ("A", "AAAA"):
-        ip = ipaddress.ip_address(value)
+        ip = ipaddress.ip_address(value.replace("%", " "))         # no scope, as in fe80::1%eth0
         if ip.version != (4 if rtype == "A" else 6):
             raise ValueError
         return {"address": str(ip)}
@@ -354,9 +354,11 @@ def item(row, seen, reads):
     if len(row) != 5:
         raise ValueError("it needs 5 fields: kind,where,name,type,value")
     kind, place, name, rtype, value = (x.strip() for x in row)
-    if not re.fullmatch(r'[^"\\\x00-\x1f]{1,253}', place) or re.search(r"[\x00-\x08\x0a-\x1f]", name + value):
-        raise ValueError("where is empty or has a quote, a backslash or a control character")
     kind, rtype = kind.lower(), rtype.upper()
+    if not re.fullmatch(r'[^"\\\x00-\x1f]{1,253}', place) or re.search(r"[\x00-\x1f]", name + (
+            value.replace("\t", " ", 1) if kind == "record" and rtype == "MX" else value)):
+        raise ValueError("where is empty, or a field has a quote in where, a backslash in where, or a control "
+                         "character (a tab only between an MX preference and host)")
     if kind == "record":
         if rtype not in ADDED:
             raise ValueError("type must be one of " + ", ".join(ADDED))

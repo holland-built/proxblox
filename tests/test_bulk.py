@@ -126,6 +126,12 @@ def _(ws):
     setup(ws, HEAD + "record,example.com,mx,MX,10\tmail.example.com.\n")
     rc, steps, _ = plan(ws)
     assert rc == 0 and "Adds MX mx.example.com -> 10\tmail.example.com." in texts(steps), "a tab in an MX value"
+    setup(ws, HEAD + "record,example.com,t,TXT,a\tb\nrecord,example.com,mx,MX,10\tmail\t.example.com.\n"
+          "reserve,lab-space,a\tb,,198.51.100.12\nrecord,example.com,v6,AAAA,fe80::1%eth0\n")
+    rc, steps, _ = plan(ws)
+    for n, why in ((2, "control character"), (3, "control character"), (4, "control character"),
+                   (5, "is not a valid AAAA value")):
+        assert any(t.startswith("Row %d: " % n) and why in t for t in texts(steps)), "row %d: %s" % (n, why)
     setup(ws, HEAD + """record,example.com,mx,MX,65536 mail.example.com.
 record,example.com,www,CNAME,web.example.com.
 record,example.com,ftp,CNAME,www.example.com.

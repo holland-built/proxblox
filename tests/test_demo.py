@@ -243,8 +243,12 @@ def _(ws):
     rc, out = demo(ws, "clear", "--run", rec["run"], "--forget", "some-other-mark")
     same((rc, sent(ws, "DELETE")), (1, []), "another mark")
     rc, out = demo(ws, "clear", "--run", rec["run"], "--forget", rec["made"][3]["mark"])
-    same((rc, sent(ws, "DELETE"), portal(ws), made(ws)), (0, SITE[::-1], {}, []), "after --forget")
-    assert "Forgotten, as you said it was never made: DNS name www.acme-bank" in out, "not said"
+    same((rc, sent(ws, "DELETE"), made(ws)), (0, [], SITE), "--forget removes nothing")
+    assert "Dropped DNS name www.acme-bank" in out and "run clear again" in out, "not said"
+    rc, out = demo(ws, "clear", "--run", rec["run"], "--forget", rec["made"][3]["mark"])
+    assert rc == 1 and "no unconfirmed object" in out, "forgot twice"
+    rc, out = demo(ws, "clear", "--run", rec["run"])
+    same((rc, sent(ws, "DELETE"), portal(ws), made(ws)), (0, SITE[::-1], {}, []), "the clear after")
 
 
 @test("clear reads every page of what is inside, takes no unreadable answer as empty, and checks the tag")

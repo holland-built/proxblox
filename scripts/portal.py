@@ -187,6 +187,25 @@ def strangers(obj, oid, ours, found):
             for r in inside if r.get("id") not in ours and not own(r)]
 
 
+def forget(c, run, tag):
+    """--forget MARK: drop one unresolved create from the record, while it still cannot be found. Removes nothing."""
+    obj = next((o for o in run["made"] if o["mark"] == c.forget and not o["id"]), None)
+    if not obj:
+        raise Stop("Run %s has no unconfirmed object with the mark %s. Nothing was changed." % (c.run, c.forget))
+    try:
+        found = every("its tag", DDI + obj["kind"], _tfilter='%s=="%s"' % (tag, obj["mark"]))
+    except Stop as e:
+        raise Stop("%s could not be looked up, so it was kept. %s" % (obj["text"], e))
+    if found:
+        raise Stop("%s is in the Portal after all, so it was kept. Run clear without --forget." % obj["text"])
+    if not c.dry_run:
+        run["made"].remove(obj)
+        save(run)
+    say(obj["step"], "skip" if c.dry_run else "ok", "%s %s from the record. Nothing was removed from the Portal; "
+        "run clear again." % ("Would drop" if c.dry_run else "Dropped", obj["text"]))
+    return True, c.run
+
+
 def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
     """Remove what one run made, newest first. job None is a demo; ticket is saved with the clear."""
     run = load(c.run, job or "demo")
@@ -195,6 +214,8 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
                    % (c.run, noun, run.get("job") or "demo", c.run))
     if account() != run["account"]:
         raise Stop("This %s was built on a different account than this API key is on. Nothing was removed." % noun)
+    if getattr(c, "forget", None):
+        return forget(c, run, tag)
     ours = {o["id"] for o in run["made"]}
     if not run["made"]:
         say("run", "skip", "Nothing left to remove.")
@@ -204,7 +225,7 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
             run["clear_ticket"] = ticket
         save(run)
     for obj in reversed(list(run["made"])):         # newest first
-        step, text, oid, why, found, gone = obj["step"], obj["text"], obj["id"], "", None, "Already gone: "
+        step, text, oid, why, found = obj["step"], obj["text"], obj["id"], "", None
         try:
             if not oid:     # its create got no clear answer: look for the tag only it carries
                 try:
@@ -213,13 +234,11 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
                     raise Stop("%s may be left in the Portal: it could not be looked up. %s" % (text, e))
                 if len(found) > 1:
                     raise Stop("%s may be left in the Portal: %d objects carry its tag." % (text, len(found)))
-                if not found and obj["mark"] != getattr(c, "forget", None):     # a timed-out create can still land
+                if not found:       # a create that timed out can still land: wait for it
                     raise Stop("%s may be left in the Portal: its create got no clear answer and there is no sign "
                                "of it yet. Run clear again later. Only if you know it was never made: ./niosx %s "
                                "clear --run %s --forget %s" % (text, job or "demo", c.run, obj["mark"]))
-                if not found:
-                    gone = "Forgotten, as you said it was never made: "
-                oid = found[0]["id"] if found else ""
+                oid = found[0]["id"]
                 ours.add(oid)
             found = held(obj, oid, tag) if oid else None
             inside = strangers(obj, oid, ours, found) if found else []
@@ -229,7 +248,7 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
         except Stop as e:
             why = str(e)
         if c.dry_run and not why:
-            say(step, "skip", ("Would remove " if found else gone) + text, oid)
+            say(step, "skip", ("Would remove " if found else "Already gone: ") + text, oid)
             continue
         if not why and found:
             say(step, "start", "Removing " + text, oid)
@@ -241,7 +260,7 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
             return False, c.run
         run["made"].remove(obj)
         save(run)
-        say(step, "ok", ("Removed " if found else gone) + text, oid)
+        say(step, "ok", ("Removed " if found else "Already gone: ") + text, oid)
     if not c.dry_run:
         run["status"] = "cleared"
         save(run)
