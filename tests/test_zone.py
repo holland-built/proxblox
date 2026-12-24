@@ -235,7 +235,26 @@ def _(ws):
     rc, out = copy(ws, COPY, STUB_PORTAL_FAIL="vanish POST /api/ddi/v1/dns/record")
     steps, _ = json_lines(out, False)
     same((rc, steps[-1]["step"], steps[-1]["state"], record(ws)["status"]), (1, "verify", "fail", "partial"), "verify")
-    assert "Read back: %d records are not in copy.example.com" % COPIED in steps[-1]["text"], "no plain reason"
+    assert "Read back: %d of the records this copy made are missing" % COPIED in steps[-1]["text"], "no plain reason"
+
+
+@test("a copied record that reads back different is not called done")
+def _(ws):
+    setup(ws)
+    rc, out = copy(ws, COPY, STUB_PORTAL_FAIL="alter POST /api/ddi/v1/dns/record")
+    steps, _ = json_lines(out, False)
+    same((rc, steps[-1]["step"], record(ws)["status"]), (1, "verify", "partial"), "verify")
+    assert "%d of the records this copy made are missing or differ" % COPIED in steps[-1]["text"], steps[-1]["text"]
+
+
+@test("a Portal that sends shorter pages than asked is still read to the end")
+def _(ws):
+    setup(ws)
+    rc, steps, _ = plan(ws, *COPY, STUB_PAGE_CAP="3")
+    assert rc == 0 and "A: 3 to copy" in texts(steps) and "TXT: 1 to copy" in texts(steps), texts(steps)
+    rc, out = niosx(ws, "zone", "copy", *COPY, "--check", plan(ws, *COPY, STUB_PAGE_CAP="3")[2], "--json",
+                    STUB_PAGE_CAP="3")
+    same((rc, len(made(ws))), (0, 1 + COPIED), "copy")
 
 
 @test("bad arguments, a missing view and the same zone still end with the final JSON line")

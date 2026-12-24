@@ -13,7 +13,7 @@ import portal as shared
 from portal import DDI, ENV, FINAL, HERE, JSON_OUT, RUNS, Parser, Stop, account, matching, portal, rows, save, say, words
 
 TAG = "niosx_change"
-LIMIT, PAGE, PLAN_LIFE, SHOWN, MAX_ROWS = 5000, 1000, 300, 20, 500
+LIMIT, PLAN_LIFE, SHOWN, MAX_ROWS = 5000, 300, 20, 500
 COPIED = ("A", "AAAA", "CNAME", "PTR", "NS", "DNAME", "TXT", "MX", "SRV", "CAA")
 ADDED = ("A", "AAAA", "CNAME", "PTR", "TXT", "MX")
 KINDS = {"record": "dns/record", "block": "ipam/address_block", "reserve": "ipam/address"}
@@ -156,28 +156,18 @@ def zone_in(fqdn, view, what):
 
 
 def records(zone, fqdn):
-    """Every record of a zone, page by page. A read that is not complete stops it."""
-    out, seen, offset = [], set(), 0
-    while True:
-        try:
-            page = rows("the records of " + fqdn, DDI + "dns/record", _filter='zone=="%s"' % zone,
-                        _order_by="id", _limit=PAGE, _offset=offset, _fields="id,name_in_zone,type,rdata,ttl,"
-                        "comment,tags,disabled")
-        except Stop as e:
-            raise Stop("%s Nothing is copied until every record can be read." % e)
-        for r in page:
-            if r.get("id") in seen:
-                raise Stop("%s changed while it was read. Run plan again." % fqdn)
-            seen.add(r.get("id"))
-            out.append({"id": r.get("id"), "name": (r.get("name_in_zone") or "@").lower(),
-                        "type": (r.get("type") or "").upper(), "rdata": r.get("rdata") or {}, "ttl": r.get("ttl"),
-                        "comment": r.get("comment") or "", "disabled": bool(r.get("disabled")),
-                        "tags": user_tags(r.get("tags"))})
-        if len(out) > LIMIT:
-            raise Stop("%s has more than 5,000 records. Copy up to 5,000 at a time." % fqdn)
-        if len(page) < PAGE:
-            return sorted(out, key=lambda r: r["id"] or "")
-        offset += PAGE
+    """Every record of a zone, page by page until an empty page. A read that is not complete stops it."""
+    try:
+        found = shared.every("the records of " + fqdn, DDI + "dns/record", most=LIMIT, _filter='zone=="%s"' % zone,
+                             _fields="id,name_in_zone,type,rdata,ttl,comment,tags,disabled")
+    except Stop as e:
+        raise Stop("%s Nothing is copied until every record can be read." % e)
+    if len(found) > LIMIT:
+        raise Stop("%s has more than 5,000 records. Copy up to 5,000 at a time." % fqdn)
+    return sorted(({"id": r.get("id"), "name": (r.get("name_in_zone") or "@").lower(),
+                    "type": (r.get("type") or "").upper(), "rdata": r.get("rdata") or {}, "ttl": r.get("ttl"),
+                    "comment": r.get("comment") or "", "disabled": bool(r.get("disabled")),
+                    "tags": user_tags(r.get("tags"))} for r in found), key=lambda r: r["id"] or "")
 
 
 def norm(k, v):
@@ -284,7 +274,7 @@ def zone_copy(c):
             zone = make(run, step, "dns/auth_zone", "DNS zone " + where(c),
                         {"fqdn": c.to_zone, "view": s["to_view"], "primary_type": "cloud"}, c.ticket)
             say(step, "ok", "DNS zone " + where(c), zone)
-        step = "record"
+        step, copied = "record", []
         for t, group in itertools.groupby(s["todo"], key=lambda r: r["type"]):
             group = list(group)
             for n, r in enumerate(group, 1):
@@ -292,7 +282,8 @@ def zone_copy(c):
                         "rdata": r["rdata"], "disabled": r["disabled"], "comment": r["comment"], "tags": r["tags"]}
                 if r["ttl"] is not None:
                     body["ttl"] = r["ttl"]
-                make(run, step, "dns/record", "%s %s" % (t, full(r["name"], c.to_zone)), body, c.ticket)
+                copied.append((make(run, step, "dns/record", "%s %s" % (t, full(r["name"], c.to_zone)), body,
+                                    c.ticket), r))
                 progress(step, t, n, len(group))
             say(step, "ok", "%s: %d copied" % (t, len(group)))
         for r in s["left"][:SHOWN]:
@@ -302,7 +293,13 @@ def zone_copy(c):
         say(step, "start", "Reading both zones back")
         if digest(records(s["src"]["id"], c.zone)) != digest(s["a"]):
             raise Stop("%s changed during the copy, so the copy cannot be checked." % c.zone)
-        missing = compare(s["a"], records(zone, c.to_zone))[1]
+        back = records(zone, c.to_zone)
+        held = {r["id"]: r for r in back}
+        wrong = [r for oid, r in copied if oid not in held or not same(r, held[oid])]
+        if wrong:
+            raise Stop("Read back: %d of the records this copy made are missing or differ from the original, "
+                       "first %s %s." % (len(wrong), wrong[0]["type"], full(wrong[0]["name"], c.to_zone)))
+        missing = compare(s["a"], back)[1]
         if missing:
             raise Stop("Read back: %d records are not in %s." % (len(missing), c.to_zone))
         say(step, "ok", "Read back: every record that could be copied is in " + where(c))
