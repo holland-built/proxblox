@@ -5,27 +5,40 @@ Each object goes into the run record before its create is sent, under a tag
 only that object carries, and its id is filled in when the Portal answers.
 Clear deletes by recorded id, newest first. It never builds or removes a VM.
 """
-import argparse, fcntl, ipaddress, json, os, re, secrets, socket, subprocess, sys, tempfile, time
+import argparse, fcntl, functools, ipaddress, json, os, re, secrets, socket, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV = os.environ.get
 RUNS = ENV("NIOSX_RUNS_DIR") or os.path.expanduser("~/.config/niosx/runs")
 CSP = ENV("CSP_URL") or "https://csp.infoblox.com"
 DDI = "/api/ddi/v1/"
-WAIT = int(ENV("NIOSX_DEMO_WAIT") or 180)   # seconds for a new zone to reach the server
-DNS_PORT = int(ENV("NIOSX_DNS_PORT") or 53)
 NEW_KEY = "Get a key under your name > API Keys and save it in terraform/secrets.auto.tfvars."
 # What to read before a delete: the kinds that can sit inside, and the field that points back.
 INSIDE = {"dns/auth_zone": [("dns/record", "zone")],
           "ipam/address_block": [("ipam/subnet", "parent"), ("ipam/address_block", "parent")],
           "ipam/ip_space": [("ipam/address_block", "space"), ("ipam/subnet", "space")]}
-JSON_OUT = False
-with open(os.path.join(HERE, "scripts", "demo-template.json")) as _f:
-    TEMPLATE = json.load(_f)
+JSON_OUT = "--json" in sys.argv
 
 
 class Stop(Exception):
     """A step failed. The text is what the person reads."""
+
+
+class Usage(Stop):
+    """A bad argument: exit 2, as argparse does."""
+
+
+BAD_SETTING = None      # said inside main, so even this ends with the final JSON line
+try:
+    WAIT = int(ENV("NIOSX_DEMO_WAIT") or 180)       # seconds for a new zone to reach the server
+    DNS_PORT = int(ENV("NIOSX_DNS_PORT") or 53)
+    with open(os.path.join(HERE, "scripts", "demo-template.json")) as _f:
+        TEMPLATE = json.load(_f)
+    TEMPLATE["blocks"], TEMPLATE["names"], TEMPLATE["dns_parent"], TEMPLATE["dns_view"]
+except (OSError, ValueError, KeyError, TypeError) as _e:
+    TEMPLATE = {"blocks": {}}
+    BAD_SETTING = ("A setting cannot be used (%s). NIOSX_DEMO_WAIT and NIOSX_DNS_PORT take a number, and "
+                   "scripts/demo-template.json needs blocks, names, dns_parent and dns_view." % _e)
 
 
 def words(error):
@@ -76,6 +89,7 @@ def load(run_id):
 
 
 # ---- the Portal ----
+@functools.lru_cache(None)      # read once: the account check and every later call use this same key
 def key():
     try:
         with open(ENV("NIOSX_SECRETS") or os.path.join(HERE, "terraform", "secrets.auto.tfvars")) as f:
@@ -192,7 +206,7 @@ def things(c):
 
 
 def answers(c):
-    """Ask the server itself over UDP with recursion off, so only its own copy of the zone can answer."""
+    """Ask the server itself over UDP, recursion off. Only an authoritative answer counts, never a cached one."""
     (name, want), ident = c.names[0], secrets.token_bytes(2)
     question = b"".join(bytes([len(part)]) + part.encode() for part in (name + "." + c.zone).split("."))
     question += b"\0\0\1\0\1"                                    # end of name, type A, class IN
@@ -202,7 +216,7 @@ def answers(c):
             s.connect((c.ip, DNS_PORT))
             s.send(ident + b"\0\0\0\1\0\0\0\0\0\0" + question)   # flags all off: no recursion
             reply = s.recv(512)
-        if reply[:2] != ident or reply[3] & 15:                    # not ours, or the server said no
+        if reply[:2] != ident or reply[3] & 15 or not reply[2] & 4:    # not ours, refused, or not its own zone
             return False
         at = 12 + len(question)
         for _ in range(int.from_bytes(reply[6:8], "big")):         # each answer: name, type, ..., address
@@ -243,17 +257,25 @@ def build(c):
             entry = {"step": step, "kind": kind, "mark": "%s-%d" % (run["run"], n), "text": text, "id": ""}
             body = dict(body(ids), tags={"Site": c.name, "Region": c.region, "Owner": c.owner,
                                          "niosx_demo": entry["mark"]})
+            entry.update({k: body[k] for k in ("fqdn", "view") if k in body})     # a zone: to find zones under it
             run["made"].append(entry)
             save(run)                               # on record before the create is sent
             code, data = portal("POST", DDI + kind, body)
             oid = (data.get("result") or {}).get("id")
-            if code == 409:
-                raise Stop("%s is already there, so it was left alone." % text)
+            if 400 <= code < 500:                   # a plain refusal: it was not made
+                run["made"].remove(entry)
+                save(run)
+                raise Stop(text + (" is already there, so it was left alone." if code == 409 else
+                                   " was refused by the Portal (%d)." % code))
             if code not in (200, 201) or not oid:
                 raise Stop("%s got no clear answer from the Portal (%s). Clear will look for it."
                            % (text, code or "none"))
             entry["id"] = ids[kind] = oid
             save(run)
+            if kind == "dns/auth_zone":             # the SOA and NS records the zone itself just made
+                entry["own"] = [r["id"] for r in rows("the zone's own records", DDI + "dns/record",
+                                                      _filter='zone=="%s"' % oid)]
+                save(run)
             say(step, "ok", text, oid)
         step = "prove"
         if not c.server:
@@ -280,46 +302,54 @@ def build(c):
     return ok, run["run"]
 
 
-def strangers(kind, oid, ours):
-    """What sits inside this object that the run did not make. The zone's own SOA and NS do not count."""
-    found = []
-    for child, field in INSIDE.get(kind, []):
-        for r in rows("what is inside it", DDI + child, _filter='%s=="%s"' % (field, oid)):
-            own = r.get("type") in ("SOA", "NS") and not r.get("name_in_zone")
-            if r.get("id") not in ours and not own:
-                found.append(r.get("absolute_name_spec") or "%s/%s" % (r.get("address"), r.get("cidr")))
-    return found
+def strangers(obj, oid, ours):
+    """What sits inside this object that the run did not make. A zone's SOA is always its own."""
+    inside = [r for child, field in INSIDE.get(obj["kind"], [])
+              for r in rows("what is inside it", DDI + child, _filter='%s=="%s"' % (field, oid))]
+    if "fqdn" in obj:       # zones under this one, in the same view
+        inside += [z for z in rows("the zones under it", DDI + "dns/auth_zone",
+                                   _filter='fqdn~"%s" and view=="%s"' % (obj["fqdn"], obj["view"]))
+                   if z.get("fqdn", "").rstrip(".").endswith("." + obj["fqdn"])]
+    return [" ".join(filter(None, [r.get("type"), r.get("absolute_name_spec") or r.get("fqdn")
+                                   or "%s/%s" % (r.get("address"), r.get("cidr"))]))
+            for r in inside if r.get("id") not in ours and (r.get("type") != "SOA" or r.get("name_in_zone"))]
 
 
 def clear(c):
     run = load(c.run)
     if account() != run["account"]:
         raise Stop("This demo was built on a different account than this API key is on. Nothing was removed.")
-    ours = {o["id"] for o in run["made"]}
+    ours = {i for o in run["made"] for i in [o["id"]] + o.get("own", [])}
+    left = []
     if not run["made"]:
         say("run", "skip", "Nothing left to remove.")
     elif not c.dry_run:
         run["status"] = "clearing"      # stays so if this stops part way
         save(run)
     for obj in reversed(list(run["made"])):         # newest first
-        step, text, kind, oid, why = obj["step"], obj["text"], obj["kind"], obj["id"], ""
+        step, text, oid, why = obj["step"], obj["text"], obj["id"], ""
         if not oid:     # its create got no clear answer: look for the tag only it carries
-            code, data = portal("GET", DDI + kind, _tfilter='niosx_demo=="%s"' % obj["mark"])
+            code, data = portal("GET", DDI + obj["kind"], _tfilter='niosx_demo=="%s"' % obj["mark"])
             found = data.get("results") or []
             if code != 200 or len(found) > 1:
                 why = "%s may be left in the Portal: it could not be looked up (the Portal answered %s)." % (
                     text, code or "nothing")
-            elif found:
+            elif not found:     # not there now, but a create that timed out can still land: keep it on record
+                left.append(text)
+                say(step, "fail", "%s may be left in the Portal: its create got no clear answer and there is "
+                    "no sign of it yet. Run clear again later." % text)
+                continue
+            else:
                 oid = found[0]["id"]
                 ours.add(oid)
-        if oid and not why:
-            inside = strangers(kind, oid, ours)
+        if not why:
+            inside = strangers(obj, oid, ours)
             if inside:
                 why = "%s holds something this demo did not make: %s. It was left alone." % (text, ", ".join(inside))
         if c.dry_run and not why:
-            say(step, "skip", ("Would remove " if oid else "Never made: ") + text, oid)
+            say(step, "skip", "Would remove " + text, oid)
             continue
-        if oid and not why:
+        if not why:
             say(step, "start", "Removing " + text, oid)
             code = portal("DELETE", DDI + oid)[0]
             if code not in (200, 204, 404):
@@ -329,11 +359,11 @@ def clear(c):
             return False, c.run
         run["made"].remove(obj)
         save(run)
-        say(step, "ok" if oid else "skip", ("Removed " if oid else "Never made: ") + text, oid)
+        say(step, "ok", "Removed " + text, oid)
     if not c.dry_run:
-        run["status"] = "cleared"
+        run["status"] = "partial" if left else "cleared"
         save(run)
-    return True, c.run
+    return not left, c.run
 
 
 def status(c):
@@ -358,7 +388,7 @@ def status(c):
         else:
             state = "partial"
             text = ("Building now" if r["status"] == "building" and not idle else
-                    "Build stopped part way, %d to clear" % left if r["status"] else "Run record cannot be read")
+                    "Stopped part way, %d left to clear" % left if r["status"] else "Run record cannot be read")
         shown += 1
         if JSON_OUT:
             print(json.dumps({"run": r["run"], "name": r["name"], "region": r["region"], "state": state, "text": text}))
@@ -372,12 +402,10 @@ def status(c):
 
 
 class Parser(argparse.ArgumentParser):
-    def error(self, message):       # a bad argument still ends with the final JSON line
-        if "--json" not in sys.argv:
-            super().error(message)
-        print(json.dumps({"step": "check", "state": "fail", "text": message, "id": ""}))
-        print(json.dumps({"done": True, "ok": False, "run": ""}))
-        sys.exit(2)
+    def error(self, message):       # with --json, a bad argument still ends with the final line
+        if JSON_OUT:
+            raise Usage(message)
+        super().error(message)
 
 
 def matching(pattern, hint):
@@ -388,8 +416,9 @@ def matching(pattern, hint):
     return check
 
 
-def main():
-    global JSON_OUT
+def parse():
+    if BAD_SETTING:
+        raise Stop(BAD_SETTING)
     p = Parser(prog="./niosx demo", description="Build a customer demo in the Portal and clear exactly "
                "what that run made. Start with plan. VMs stay with ./niosx deploy and teardown.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -408,10 +437,14 @@ def main():
     sub.add_parser("status", help="demos not cleared yet").add_argument("--run", type=run_id)
     for s in sub.choices.values():
         s.add_argument("--json", action="store_true", help="one JSON object per line")
-    c = p.parse_args()
-    JSON_OUT = c.json
-    ok, run, held = False, (c.run if c.cmd == "clear" else ""), None
+    return p.parse_args()
+
+
+def main():
+    ok, run, code, held = False, "", 1, None
     try:
+        c = parse()
+        run = c.run if c.cmd == "clear" else ""
         if c.cmd in ("build", "clear"):
             held = lock()
             if not held:
@@ -419,9 +452,10 @@ def main():
         ok, run = {"plan": plan, "build": build, "clear": clear, "status": status}[c.cmd](c)
     except (Exception, KeyboardInterrupt) as e:
         say("check", "fail", words(e))
+        code = 2 if isinstance(e, Usage) else 1
     if JSON_OUT:
         print(json.dumps({"done": True, "ok": ok, "run": run}))
-    sys.exit(0 if ok else 1)
+    sys.exit(0 if ok else code)
 
 
 main()

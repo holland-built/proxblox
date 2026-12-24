@@ -6,6 +6,7 @@ then the JSON body. What it holds lives in portal.json beside the stub log.
   STUB_HTTP             answer every call with this code
   STUB_HOST_REGISTERED  the saved server is in the Portal, at STUB_HOST_IP
   STUB_NO_DNS=1         that server has no DNS service
+  STUB_SWAP_KEY=1       the saved API key is replaced right after the account check
   STUB_PORTAL_FAIL      "<how> <METHOD> <path>", for calls that start so. <how> is
                         a code to answer with, "lost" (made, but no reply comes
                         back) or "noid" (made, but the reply names no id)
@@ -15,7 +16,8 @@ import json, os, re, sys
 args, env = sys.argv[1:], os.environ.get
 method = args[args.index("-X") + 1] if "-X" in args else "GET"
 path = "/" + next(a for a in args if a.startswith("https://")).split("/", 3)[3]
-ask = re.match(r'(_t?filter)=(\w+)=="(.*)"$', next((a for a in args if a.startswith(("_filter=", "_tfilter="))), ""))
+flt = next((a for a in args if a.startswith(("_filter=", "_tfilter="))), "=")
+terms = re.findall(r'(\w+)(==|~)"([^"]*)"', flt)          # field=="value", or field~"part of it"
 DDI = "/api/ddi/v1/"
 kind = path[len(DDI):]
 store = os.path.join(os.path.dirname(os.environ["STUB_LOG"]), "portal.json")
@@ -23,7 +25,7 @@ try:
     with open(store) as f:
         st = json.load(f)
 except OSError:
-    st = {"n": 0, "live": {}, "soa": [], "on_record": []}
+    st = {"n": 0, "live": {}, "own": {}, "on_record": []}
 with open(os.environ["STUB_LOG"], "a") as f:
     f.write("%s %s\n" % (method, path))
 
@@ -36,19 +38,19 @@ elif hit and how.isdigit():
     code = int(how)
 elif path == "/v2/current_user":
     body = {"result": {"account_id": env("STUB_ACCOUNT", "acct-1")}}
+    if env("STUB_SWAP_KEY"):
+        open(env("NIOSX_SECRETS"), "w").write('infoblox_api_key = "SOMEONE-ELSES-KEY"\n')
 elif "detail_hosts" in path and env("STUB_HOST_REGISTERED"):
-    body = {"results": [{"id": "h1", "display_name": ask.group(3), "ip_address": env("STUB_HOST_IP", "10.0.0.9")}]}
+    body = {"results": [{"id": "h1", "display_name": terms[0][2], "ip_address": env("STUB_HOST_IP", "10.0.0.9")}]}
 elif kind == "dns/host" and not env("STUB_NO_DNS"):
-    body = {"results": [{"id": "dns/host/1", "address": ask.group(3)}]}
+    body = {"results": [{"id": "dns/host/1", "address": terms[0][2]}]}
 elif kind == "dns/view":
     body = {"results": [{"id": "dns/view/1"}]}
-elif method == "GET" and path.startswith(DDI) and ask:
-    # the objects of this kind that match one field or one tag, as the real lists do
-    flt, field, value = ask.groups()
-    found = [dict(o, id=i) for i, o in st["live"].items() if i.rsplit("/", 1)[0] == kind
-             and (o.get("tags", {}) if flt == "_tfilter" else o).get(field) == value]
-    if kind == "dns/record" and value in st["soa"]:      # every zone comes with its own SOA
-        found.append({"id": "dns/record/soa", "zone": value, "type": "SOA", "name_in_zone": ""})
+elif method == "GET" and path.startswith(DDI) and terms:
+    # the objects of this kind that match every term, by field or by tag, as the real lists do
+    found = [dict(o, id=i) for i, o in dict(st["live"], **st["own"]).items() if i.rsplit("/", 1)[0] == kind
+             and all(v == f.get(k) if op == "==" else v in f.get(k, "")
+                     for f in [o.get("tags", {}) if flt.startswith("_t") else o] for k, op, v in terms)]
     body = {"results": found} if found else {}
 elif method == "POST":
     made = json.loads(args[args.index("-d") + 1])
@@ -60,13 +62,16 @@ elif method == "POST":
     st["n"] += 1
     oid = "%s/%d" % (kind, st["n"])
     st["live"][oid] = made
-    if kind == "dns/auth_zone":
-        st["soa"].append(oid)
+    if kind == "dns/auth_zone":      # a zone makes its own SOA, and an NS for each server it names
+        st["own"]["dns/record/soa-%d" % st["n"]] = {"zone": oid, "type": "SOA", "name_in_zone": ""}
+        if made.get("internal_secondaries"):
+            st["own"]["dns/record/ns-%d" % st["n"]] = {"zone": oid, "type": "NS", "name_in_zone": ""}
     code, body = 201, {"result": {"id": oid}}
     if hit:
         code, body = (0, {}) if how == "lost" else (201, {})
 elif method == "DELETE":
     code = 204 if st["live"].pop(kind, None) is not None else 404
+    st["own"] = {i: o for i, o in st["own"].items() if o["zone"] != kind}
 with open(store, "w") as f:
     json.dump(st, f)
 print(code)

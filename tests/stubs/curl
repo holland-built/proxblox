@@ -22,7 +22,11 @@ if [ -n "${STUB_LOG:-}" ]; then
   case "$*" in *" -X "*|*" -d "*|*" --request "*) echo WRITE >> "$STUB_LOG" ;; esac
 fi
 case " $* " in
-  *" -K - "*) grep -q 'Authorization: Token .' || exit 2 ;;
+  *" -K - "*)
+    header=$(cat)
+    case "$header" in *"Authorization: Token "?*) ;; *) exit 2 ;; esac
+    # never the key itself: only that a call came with some other key than the test one
+    case "$header" in *FAKE-API-KEY*) ;; *) [ -z "${STUB_LOG:-}" ] || echo OTHER-KEY >> "$STUB_LOG" ;; esac ;;
 esac
 code=${STUB_HTTP:-200}
 body='{"results":{"applications":["dfp","dns","dhcp","cdc","anycast","orpheus","msad","authn","ntp","discovery","dgw"]}}'

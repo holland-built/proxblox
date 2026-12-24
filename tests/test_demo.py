@@ -19,7 +19,7 @@ LAST = [""]
 
 def demo(ws, *args, **env):
     rc, out = run("../niosx", ("demo",) + args, ws=ws,
-                  env_extra=dict(STUB_PORTAL="1", NIOSX_DEMO_WAIT="0", **env))
+                  env_extra=dict(dict(STUB_PORTAL="1", NIOSX_DEMO_WAIT="0"), **env))
     LAST[0] = out
     return rc, out
 
@@ -99,8 +99,8 @@ def saved(ws, *names):
     json.dump({n: {"pool_id": "infra/pool/p1", "services": ["dns"]} for n in names}, open(ws.hosts_json, "w"))
 
 
-def name_server(answer):
-    """A local UDP name server. It stays silent when a query asks for recursion."""
+def name_server(answer, flags=b"\x84\0"):
+    """A local UDP name server, authoritative unless told otherwise. Silent when asked for recursion."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("127.0.0.1", 0))
     asked = []
@@ -110,7 +110,7 @@ def name_server(answer):
             q, who = sock.recvfrom(512)
             asked.append(q)
             if not q[2] & 1:
-                sock.sendto(q[:2] + b"\x84\0\0\1\0\1\0\0\0\0" + q[12:] + b"\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4"
+                sock.sendto(q[:2] + flags + b"\0\1\0\1\0\0\0\0" + q[12:] + b"\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4"
                             + socket.inet_aton(answer), who)
     threading.Thread(target=serve, daemon=True).start()
     return dict(STUB_HOST_REGISTERED="1", STUB_HOST_IP="127.0.0.1", NIOSX_DNS_PORT=str(sock.getsockname()[1])), asked
@@ -164,21 +164,23 @@ def _(ws):
     same(rc, 0, "exit")
     assert "OK    DNS query: tester-250 answers www.acme-bank.lab.example.com with 10.0.0.10" in out, "not proved"
     same(portal(ws)["dns/auth_zone/3"]["internal_secondaries"], [{"host": "dns/host/1"}], "zone's server")
+    same(record(ws)["made"][2]["own"], ["dns/record/soa-3", "dns/record/ns-3"], "the zone's own records")
     assert asked and not asked[0][2] & 1 and b"\3www\x09acme-bank\3lab\7example\3com\0" in asked[0], "wrong query"
     same(([o["step"] for o in record(ws)["made"]], sent(ws, "POST")[:1]), (["site", "block"] + ["dns"] * 6,
          ["ipam/ip_space"]), "the server is never recorded")
+    same((demo(ws, "clear", "--run", record(ws)["run"])[0], portal(ws)), (0, {}), "its own NS does not stop clear")
 
 
-@test("a wrong answer, or no answer, fails the build and keeps the record")
+@test("a wrong answer, a cached answer, or no answer fails the build and keeps the record")
 def _(ws):
     saved(ws, "tester-250")
     env = name_server("10.9.9.9")[0]
-    for n, env in enumerate((env, dict(env, NIOSX_DNS_PORT="1"))):
+    for n, env in enumerate((env, name_server("10.0.0.10", flags=b"\x80\x80")[0], dict(env, NIOSX_DNS_PORT="1"))):
         rc, out = demo(ws, "build", "--name", "acme-%d" % n, "--region", "Americas", "--vmid", "250", "--json", **env)
         steps, _ = json_lines(out, False)
         same((rc, steps[-1]["step"], steps[-1]["state"]), (1, "prove", "fail"), "after a failed query")
         assert "tester-250 at 127.0.0.1 did not answer for www.acme-%d.lab.example.com" % n in out, "no plain reason"
-    same(states(ws), [("partial", "Build stopped part way, 8 to clear")] * 2, "status")
+    same(states(ws), [("partial", "Stopped part way, 8 left to clear")] * 3, "status")
 
 
 @test("a server that is unknown, ambiguous or without DNS stops before the zone")
@@ -196,15 +198,32 @@ def _(ws):
 
 @test("a failed step stops, and clear undoes what the record holds")
 def _(ws):
-    rc, out = demo(ws, "build", *ARGS, "--json", STUB_PORTAL_FAIL="500 POST /api/ddi/v1/dns/record")
+    rc, out = demo(ws, "build", *ARGS, "--json", STUB_PORTAL_FAIL="400 POST /api/ddi/v1/dns/record")
     steps, run_id = json_lines(out, False)
     same((rc, steps[-1]["step"], steps[-1]["state"]), (1, "dns", "fail"), "the failed step")
-    same((record(ws)["status"], made(ws), sorted(portal(ws))), ("partial", SITE + [""], sorted(SITE)), "what was left")
-    same(len(sent(ws, "POST")), 4, "creates sent")
+    assert "was refused by the Portal (400)" in steps[-1]["text"], "no plain reason"
+    same((record(ws)["status"], made(ws), sorted(portal(ws))), ("partial", SITE, sorted(SITE)), "what was left")
+    same((len(sent(ws, "POST")), record(ws)["made"][2]["own"]), (4, ["dns/record/soa-3"]), "creates, zone's own")
     rc, out = demo(ws, "clear", "--run", run_id, "--json")
-    steps, _ = json_lines(out, True)
-    assert steps[0]["state"] == "skip" and "Never made: DNS name www." in steps[0]["text"], "the unmade name"
+    json_lines(out, True)
     same((rc, sent(ws, "DELETE"), portal(ws), record(ws)["status"]), (0, SITE[::-1], {}, "cleared"), "after clear")
+
+
+@test("a create with no clear answer and no sign of it stays on record as may be left")
+def _(ws):
+    demo(ws, "build", *ARGS, STUB_PORTAL_FAIL="500 POST /api/ddi/v1/dns/record")
+    run_id, mark = record(ws)["run"], record(ws)["made"][3]["mark"]
+    same(made(ws), SITE + [""], "after the build")
+    for extra in (("--dry-run",), ()):
+        rc, out = demo(ws, "clear", "--run", run_id, "--json", *extra)
+        steps, _ = json_lines(out, False)
+        same((rc, steps[0]["state"]), (1, "fail"), "exit and first line")
+        assert "DNS name www.acme-bank.lab.example.com -> 10.0.0.10 may be left" in steps[0]["text"], "not named"
+    same((sent(ws, "DELETE"), made(ws), record(ws)["status"]), (SITE[::-1], [""], "partial"), "what stayed")
+    same(states(ws), [("partial", "Stopped part way, 1 left to clear")], "status")
+    portal(ws, add={"dns/record/50": {"tags": {"niosx_demo": mark}}})        # the create lands after all
+    rc, out = demo(ws, "clear", "--run", run_id)
+    same((rc, sent(ws, "DELETE")[-1], portal(ws), record(ws)["status"]), (0, "dns/record/50", {}, "cleared"), "later")
 
 
 for how in ("lost", "noid"):
@@ -228,6 +247,7 @@ for how in ("lost", "noid"):
 def _(ws):
     rc, out = demo(ws, "build", *ARGS, STUB_PORTAL_FAIL="409 " + ZONE)
     assert rc == 1 and "DNS zone acme-bank.lab.example.com is already there" in out, "no plain reason"
+    same(made(ws), SITE[:2], "the record")
     rc, out = demo(ws, "clear", "--run", record(ws)["run"])
     same((rc, sent(ws, "DELETE")), (0, SITE[1::-1]), "only what this run made")
 
@@ -251,18 +271,23 @@ def _(ws):
 
 STRANGERS = [   # someone else's object, where it sits, what clear names, and how much it may still remove
     ("dns/record/90", {"zone": SITE[2], "type": "A", "absolute_name_spec": "extra.acme-bank.lab.example.com."},
-     "DNS zone acme-bank.lab.example.com holds something this demo did not make: extra.acme-bank", 5),
+     "DNS zone acme-bank.lab.example.com holds something this demo did not make: A extra.acme-bank", 5),
+    ("dns/record/94", {"zone": SITE[2], "type": "NS", "name_in_zone": "", "absolute_name_spec": "acme-bank.lab."},
+     "DNS zone acme-bank.lab.example.com holds something this demo did not make: NS acme-bank", 5),
+    ("dns/auth_zone/93", {"fqdn": "east.acme-bank.lab.example.com.", "view": "dns/view/1"},
+     "DNS zone acme-bank.lab.example.com holds something this demo did not make: east.acme-bank", 5),
     ("ipam/subnet/91", {"parent": SITE[1], "address": "10.0.5.0", "cidr": 24},
      "Address block 10.0.0.0/16 from the Americas template holds something this demo did not make: 10.0.5.0/24", 6),
     ("ipam/address_block/92", {"space": SITE[0], "address": "10.9.0.0", "cidr": 16},
      "IP space tester-acme-bank, the Americas site holds something this demo did not make: 10.9.0.0/16", 7),
 ]
 for oid, body, names, gone in STRANGERS:
-    @test("clear stops at a parent that holds someone else's %s" % oid.rsplit("/", 1)[0])
+    @test("clear stops at a parent that holds someone else's %s" % oid)
     def _(ws, oid=oid, body=body, names=names, gone=gone):
         demo(ws, "build", *ARGS)
         run_id = record(ws)["run"]
-        portal(ws, add={oid: body})
+        portal(ws, add={oid: body, "dns/auth_zone/95": {"fqdn": "xacme-bank.lab.example.com", "view": "dns/view/1"},
+                        "dns/auth_zone/96": {"fqdn": "east.acme-bank.lab.example.com", "view": "dns/view/2"}})
         rc, out = demo(ws, "clear", "--run", run_id, "--dry-run")
         same((rc, sent(ws, "DELETE"), names in out), (1, [], True), "dry run")
         rc, out = demo(ws, "clear", "--run", run_id)
@@ -278,6 +303,17 @@ def _(ws):
         rc, out = demo(ws, "clear", "--run", record(ws)["run"], *extra, STUB_ACCOUNT="acct-2")
         same((rc, sent(ws, "DELETE"), made(ws), sorted(portal(ws))), (1, [], ALL, sorted(ALL)), "after refusal")
         assert "different account" in out, "no plain reason"
+
+
+@test("the key that passed the account check is the key every delete uses")
+def _(ws):
+    demo(ws, "build", *ARGS)
+    rc, out = demo(ws, "clear", "--run", record(ws)["run"], STUB_SWAP_KEY="1")
+    assert "SOMEONE-ELSES-KEY" in ws.read(ws.secrets), "the key was not swapped"
+    same((rc, len(sent(ws, "DELETE")), "OTHER-KEY" in ws.read(ws.log)), (0, 8, False), "after the swap")
+    demo(ws, "status", "--run", record(ws)["run"])
+    demo(ws, "build", *ARGS)
+    assert "OTHER-KEY" in ws.read(ws.log), "the stub cannot tell keys apart"
 
 
 @test("a failed delete stops, and the next clear finishes even if the object has gone")
@@ -298,8 +334,8 @@ def _(ws):
 def _(ws):
     record(ws, [{"step": "site", "kind": "ipam/ip_space", "mark": "acme-bank-1-0", "text": "IP space x",
                  "id": "ipam/ip_space/1"}], status="building")
-    same(states(ws), [("partial", "Build stopped part way, 1 to clear")], "interrupted, as JSON")
-    assert "acme-bank-1  acme-bank, Americas: Build stopped part way, 1 to clear" in demo(ws, "status")[1], "as text"
+    same(states(ws), [("partial", "Stopped part way, 1 left to clear")], "interrupted, as JSON")
+    assert "acme-bank-1  acme-bank, Americas: Stopped part way, 1 left to clear" in demo(ws, "status")[1], "as text"
     with open(os.path.join(ws.dir, "runs", ".lock"), "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         same(states(ws), [("partial", "Building now")], "while it runs")
@@ -329,6 +365,9 @@ def _(ws):
         rc, out = demo(ws, *args, "--json")
         json_lines(out, False)
         same((rc, demo(ws, *args)[0]), (2, 2), "exit for %s" % (args,))
+    for setting in ("NIOSX_DNS_PORT", "NIOSX_DEMO_WAIT"):
+        rc, out = demo(ws, "build", *ARGS, "--json", **{setting: "soon"})
+        same((rc, "A setting cannot be used" in json_lines(out, False)[0][-1]["text"]), (1, True), setting)
     same(ws.read(ws.log), "", "calls made")
     record(ws, [{"step": "dns"}])
     rc, out = demo(ws, "clear", "--run", "acme-bank-1", "--json")
