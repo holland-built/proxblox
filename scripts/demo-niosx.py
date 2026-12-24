@@ -138,8 +138,7 @@ def build(c):
     try:
         for n, (step, kind, text, body) in enumerate(things(c)):
             say(step, "start", text)
-            entry = {"step": step, "kind": kind, "mark": "%s-%d" % (run["run"], n), "text": text, "id": "",
-                     "at": time.time()}
+            entry = {"step": step, "kind": kind, "mark": "%s-%d" % (run["run"], n), "text": text, "id": ""}
             body = dict(body(ids), tags={"Site": c.name, "Region": c.region, "Owner": c.owner,
                                          "niosx_demo": entry["mark"]})
             run["made"].append(entry)
@@ -200,6 +199,8 @@ def parse():
     s = sub.add_parser("clear", help="remove what one run made, newest first")
     s.add_argument("--run", required=True, type=run_id)
     s.add_argument("--dry-run", action="store_true", help="show what would go, remove nothing")
+    s.add_argument("--forget", metavar="MARK", help="drop the one object with this mark from the record, if it "
+                   "cannot be found: only when you know its create never landed")
     sub.add_parser("status", help="demos not cleared yet").add_argument("--run", type=run_id)
     for s in sub.choices.values():
         s.add_argument("--json", action="store_true", help="one JSON object per line")

@@ -226,16 +226,25 @@ def _(ws):
          "cleared"), "later")
 
 
-@test("a create with no sign of it 10 minutes later was never made, and clear goes on")
+@test("a create with no sign of it waits however old it is, until --forget names it")
 def _(ws):
     demo(ws, "build", *ARGS, STUB_PORTAL_FAIL="500 POST /api/ddi/v1/dns/record")
     path = os.path.join(ws.dir, "runs", record(ws)["run"] + ".json")
     rec = json.load(open(path))
-    rec["made"][3]["at"] -= 601
+    rec["made"][3]["at"] = 0                            # an old entry, and one with no time at all
     json.dump(rec, open(path, "w"))
-    rc, out = demo(ws, "clear", "--run", rec["run"])
-    same((rc, sent(ws, "DELETE"), portal(ws), made(ws)), (0, SITE[::-1], {}, []), "after clear")
-    assert "Already gone: DNS name www.acme-bank" in out, "not said"
+    for drop in (False, True):
+        if drop:
+            del rec["made"][3]["at"]
+            json.dump(rec, open(path, "w"))
+        rc, out = demo(ws, "clear", "--run", rec["run"])
+        same((rc, sent(ws, "DELETE"), len(made(ws))), (1, [], 4), "an unresolved create, old=%s" % drop)
+        assert "--forget " + rec["made"][3]["mark"] in out, "the way out is not named"
+    rc, out = demo(ws, "clear", "--run", rec["run"], "--forget", "some-other-mark")
+    same((rc, sent(ws, "DELETE")), (1, []), "another mark")
+    rc, out = demo(ws, "clear", "--run", rec["run"], "--forget", rec["made"][3]["mark"])
+    same((rc, sent(ws, "DELETE"), portal(ws), made(ws)), (0, SITE[::-1], {}, []), "after --forget")
+    assert "Forgotten, as you said it was never made: DNS name www.acme-bank" in out, "not said"
 
 
 @test("clear reads every page of what is inside, takes no unreadable answer as empty, and checks the tag")

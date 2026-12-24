@@ -4,7 +4,7 @@ clear by recorded id, status, and the final JSON line.
 Each object goes into the run record before its create is sent, under a tag only that object carries, and
 its id is filled in when the Portal answers. Clear deletes by recorded id, newest first.
 """
-import argparse, fcntl, functools, json, os, re, subprocess, sys, tempfile, time
+import argparse, fcntl, functools, json, os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV = os.environ.get
@@ -18,7 +18,6 @@ INSIDE = {"dns/auth_zone": [("dns/record", "zone")],
           "ipam/ip_space": [("ipam/address_block", "space"), ("ipam/subnet", "space")]}
 JSON_OUT = "--json" in sys.argv
 FINAL = {}      # more fields for the final JSON line, such as a plan's check
-LANDS = 600     # seconds after which a create with no clear answer and no sign of it was never made
 
 
 class Stop(Exception):
@@ -205,7 +204,7 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
             run["clear_ticket"] = ticket
         save(run)
     for obj in reversed(list(run["made"])):         # newest first
-        step, text, oid, why, found = obj["step"], obj["text"], obj["id"], "", None
+        step, text, oid, why, found, gone = obj["step"], obj["text"], obj["id"], "", None, "Already gone: "
         try:
             if not oid:     # its create got no clear answer: look for the tag only it carries
                 try:
@@ -214,9 +213,12 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
                     raise Stop("%s may be left in the Portal: it could not be looked up. %s" % (text, e))
                 if len(found) > 1:
                     raise Stop("%s may be left in the Portal: %d objects carry its tag." % (text, len(found)))
-                if not found and time.time() - obj.get("at", 0) < LANDS:     # a create that timed out can still land
+                if not found and obj["mark"] != getattr(c, "forget", None):     # a timed-out create can still land
                     raise Stop("%s may be left in the Portal: its create got no clear answer and there is no sign "
-                               "of it yet. Run clear again in 10 minutes." % text)
+                               "of it yet. Run clear again later. Only if you know it was never made: ./niosx %s "
+                               "clear --run %s --forget %s" % (text, job or "demo", c.run, obj["mark"]))
+                if not found:
+                    gone = "Forgotten, as you said it was never made: "
                 oid = found[0]["id"] if found else ""
                 ours.add(oid)
             found = held(obj, oid, tag) if oid else None
@@ -227,7 +229,7 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
         except Stop as e:
             why = str(e)
         if c.dry_run and not why:
-            say(step, "skip", ("Would remove " if found else "Already gone: ") + text, oid)
+            say(step, "skip", ("Would remove " if found else gone) + text, oid)
             continue
         if not why and found:
             say(step, "start", "Removing " + text, oid)
@@ -239,7 +241,7 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
             return False, c.run
         run["made"].remove(obj)
         save(run)
-        say(step, "ok", ("Removed " if found else "Already gone: ") + text, oid)
+        say(step, "ok", ("Removed " if found else gone) + text, oid)
     if not c.dry_run:
         run["status"] = "cleared"
         save(run)
