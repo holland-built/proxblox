@@ -10,7 +10,8 @@ then the JSON body. What it holds lives in portal.json beside the stub log.
   STUB_ZONE_GUEST=1     someone else adds an NS to a new zone the moment it is made
   STUB_PORTAL_FAIL      "<how> <METHOD> <path>", for calls that start so. <how> is
                         a code to answer with, "lost" (made, but no reply comes
-                        back) or "noid" (made, but the reply names no id)
+                        back), "noid" (made, but the reply names no id) or
+                        "vanish" (the reply names an id, but nothing is kept)
   STUB_PAGE_FAIL        a list read from this _offset on answers 500
 
 DNS views are found by name: default (dns/view/1) and lab (dns/view/2). Lists
@@ -77,7 +78,8 @@ elif method == "POST":
     st["on_record"].append((tags.get("niosx_demo") or tags.get("niosx_change")) in marks)
     st["n"] += 1
     oid = "%s/%d" % (kind, st["n"])
-    st["live"][oid] = made
+    if not (hit and how == "vanish"):
+        st["live"][oid] = made
     if kind == "dns/auth_zone":      # a zone makes its own SOA and NS
         for t in ("SOA", "NS"):      # as the real Portal does, with or without a server named
             st["own"]["dns/record/%s-%d" % (t.lower(), st["n"])] = {"zone": oid, "type": t, "name_in_zone": "",
@@ -87,7 +89,7 @@ elif method == "POST":
                                               "absolute_name_spec": made["fqdn"] + ".",
                                               "rdata": {"dname": "ns.elsewhere.example.net."}}
     code, body = 201, {"result": {"id": oid}}
-    if hit:
+    if hit and how != "vanish":
         code, body = (0, {}) if how == "lost" else (201, {})
 elif method == "DELETE":
     code = 204 if st["live"].pop(kind, None) is not None else 404
