@@ -25,6 +25,8 @@ pick. It takes 5 to 10 minutes and you never log in to a console.
 | `./niosx zone plan --zone <name> --to-zone <name> [--to-view V]` | List what copying a DNS zone would add, in the same account. It adds nothing |
 | `./niosx zone copy ... --check <sum>` | Copy the records the plan listed. It only adds |
 | `./niosx zone clear --run <run-id> --dry-run` | Show what clearing that copy would remove |
+| `./niosx bulk plan --file <name>.csv` | Check every row of `changes/<name>.csv` and list what it adds. It adds nothing |
+| `./niosx bulk apply --file <name>.csv --check <sum>` | Add the rows the plan listed |
 | `./niosx list` | Compare your VMs, the Portal and Terraform |
 | `./niosx check [vmid] [--finish]` | Pick up nodes you built with `--no-wait` |
 | `./niosx teardown <vmid> --dry-run` | Show what a teardown would remove |
@@ -182,9 +184,40 @@ as it is, and one with different data is left alone and named. The
 original zone is only read.
 
 Copy refuses when anything changed since the plan. Set `REQUIRE_TICKET=yes`
-in `config.env` to refuse a copy or clear without `--ticket`. Clear removes
+in `config.env` to refuse a copy, apply or clear without `--ticket`. Clear removes
 only what that run added, newest first, and stops at anything it did not
 make. It never removes a zone that was there before.
+
+</details>
+
+<details>
+<summary><b>Add many from a file</b></summary>
+
+Put a file in `changes/` (git-ignored, so real names stay on your machine):
+
+```csv
+kind,where,name,type,value
+record,example.com,app,A,192.0.2.20
+record,example.com,@,MX,10 mail.example.com.
+block,lab-space,branch,,198.51.100.128/25
+reserve,lab-space,printer,,198.51.100.10
+```
+
+`record` adds a DNS record (A, AAAA, CNAME, PTR, TXT or MX) to a primary
+cloud zone. `block` adds an address block to an IP space, `reserve`
+reserves one address there; their `name` is the block name or the
+address comment. Up to 500 rows. It only adds, in file order.
+
+```bash
+# check every row; one bad row stops the plan and each is named
+./niosx bulk plan --file new.csv
+# add within 5 minutes, with that check
+./niosx bulk apply --file new.csv --check <sum> --ticket CHG-1
+# undo it
+./niosx bulk clear --run <run-id> --dry-run
+```
+
+`--check`, `--ticket`, `REQUIRE_TICKET` and clear work as for zone copy.
 
 </details>
 

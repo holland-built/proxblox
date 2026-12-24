@@ -1,27 +1,32 @@
 #!/usr/bin/env python3
-"""./niosx zone: add many things to one Portal account, and clear exactly what a run added.
+"""./niosx zone and bulk: add many things to one Portal account, and clear exactly what a run added.
 
-zone copies a DNS zone's records to a new name or view in the same account. It plans first and writes
-nothing then. copy takes the plan's check, refuses when anything changed since or the plan is more than
+zone copies a DNS zone's records to a new name or view in the same account. bulk adds DNS records, address
+blocks and reserved addresses from a file in changes/. Both plan first and write nothing then. copy and
+apply take the plan's check, refuses when anything changed since or the plan is more than
 5 minutes old, and only adds. Each object goes into the run record before its create is sent, under a
 niosx_change tag only it carries, so clear can find and remove it, newest first.
 """
-import argparse, hashlib, ipaddress, itertools, json, os, re, secrets, subprocess, time
+import argparse, csv, hashlib, io, ipaddress, itertools, json, os, re, secrets, subprocess, time
 
 import portal as shared
 from portal import DDI, ENV, FINAL, HERE, JSON_OUT, RUNS, Parser, Stop, account, matching, portal, rows, save, say, words
 
 TAG = "niosx_change"
-LIMIT, PAGE, PLAN_LIFE, SHOWN = 5000, 1000, 300, 20
+LIMIT, PAGE, PLAN_LIFE, SHOWN, MAX_ROWS = 5000, 1000, 300, 20, 500
 COPIED = ("A", "AAAA", "CNAME", "PTR", "NS", "DNAME", "TXT", "MX", "SRV", "CAA")
+ADDED = ("A", "AAAA", "CNAME", "PTR", "TXT", "MX")
+KINDS = {"record": "dns/record", "block": "ipam/address_block", "reserve": "ipam/address"}
+WORDS = {"dns/record": "DNS records", "ipam/address_block": "Address blocks", "ipam/address": "Reserved addresses"}
+CHANGES = ENV("NIOSX_CHANGES_DIR") or os.path.join(HERE, "changes")
 NAME = r"(?=.{1,253}$)[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?"
-NOUN = {"zone": "zone copy"}
-EMPTY = {"zone": "No zone copies to clear."}
+NOUN = {"zone": "zone copy", "bulk": "bulk run"}
+EMPTY = {"zone": "No zone copies to clear.", "bulk": "No bulk runs to clear."}
 
 
 # ---- shared by every job ----
 def needs_ticket(c):
-    """REQUIRE_TICKET=yes in config.env: copy and a real clear need --ticket. Asked before any call is sent."""
+    """REQUIRE_TICKET=yes in config.env: copy, apply and a real clear need --ticket. Asked before any call."""
     config = ENV("NIOSX_CONFIG") or os.path.join(HERE, "config.env")
     p = subprocess.run(["bash", "-c", '. "$1" >/dev/null 2>&1 || exit 3; printf %s "${REQUIRE_TICKET:-}"',
                         "_", config], capture_output=True, text=True)
@@ -174,17 +179,20 @@ def records(zone, fqdn):
         offset += PAGE
 
 
+def norm(k, v):
+    """One field of record data, as the Portal compares it: host names without case or a final dot."""
+    if k == "address":
+        try:
+            return str(ipaddress.ip_address(str(v).strip()))
+        except ValueError:
+            return v
+    if k in ("cname", "dname", "exchange", "target"):
+        return str(v).strip().rstrip(".").lower()
+    return int(v) if isinstance(v, float) and v == int(v) else v
+
+
 def same(a, b):
-    """Same data, TTL, on or off, comment and the person's tags. Host names ignore case and a final dot."""
-    def norm(k, v):
-        if k == "address":
-            try:
-                return str(ipaddress.ip_address(str(v).strip()))
-            except ValueError:
-                return v
-        if k in ("cname", "dname", "exchange", "target"):
-            return str(v).strip().rstrip(".").lower()
-        return int(v) if isinstance(v, float) and v == int(v) else v
+    """Same data, TTL, on or off, comment and the person's tags."""
     return all(a[k] == b[k] for k in ("ttl", "disabled", "comment", "tags")) and all(
         norm(k, v) == norm(k, b["rdata"].get(k)) for k, v in a["rdata"].items())
 
@@ -309,6 +317,163 @@ def zone_copy(c):
     return ok, run["run"]
 
 
+# ---- bulk ----
+def value_of(rtype, value):
+    """The record's data from the file's value, or ValueError."""
+    if rtype in ("A", "AAAA"):
+        ip = ipaddress.ip_address(value)
+        if ip.version != (4 if rtype == "A" else 6):
+            raise ValueError
+        return {"address": str(ip)}
+    if rtype in ("CNAME", "PTR") and re.fullmatch(NAME, value):
+        return {"cname" if rtype == "CNAME" else "dname": value}
+    if rtype == "MX" and len(value.split()) == 2 and value.split()[0].isdigit() and re.fullmatch(NAME, value.split()[1]):
+        return {"preference": int(value.split()[0]), "exchange": value.split()[1]}
+    if rtype == "TXT" and 0 < len(value) <= 255:
+        return {"text": value}
+    raise ValueError
+
+
+def one(what, path, name, field="name"):
+    found = rows("the %ss" % what, DDI + path, _filter='%s=="%s"' % (field, name))
+    if len(found) != 1:
+        raise ValueError("%s %s was not found" % (what, name) if not found else
+                         "%d %ss are named %s" % (len(found), what, name))
+    return found[0]
+
+
+def item(row, seen):
+    """One row of the file: plain words, the kind to create, its body, and what makes it the same as another."""
+    if len(row) != 5:
+        raise ValueError("it needs 5 fields: kind,where,name,type,value")
+    kind, place, name, rtype, value = (x.strip() for x in row)
+    if not re.fullmatch(r'[^"\\\x00-\x1f]{1,253}', place) or re.search(r"[\x00-\x1f]", name + value):
+        raise ValueError("where is empty or has a quote, a backslash or a control character")
+    kind, rtype = kind.lower(), rtype.upper()
+    if kind == "record":
+        if rtype not in ADDED:
+            raise ValueError("type must be one of " + ", ".join(ADDED))
+        if not re.fullmatch(r"@?|(\*\.)?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*", name):
+            raise ValueError("name %s is not a name in a zone" % name)
+        try:
+            data = value_of(rtype, value)
+        except ValueError:
+            raise ValueError("value %s is not a valid %s value" % (value, rtype))
+        if place not in seen:
+            seen[place] = one("DNS zone", "dns/auth_zone", place.lower().rstrip("."), "fqdn")
+        zone, name = seen[place], name.lower().lstrip("@")
+        if zone.get("primary_type") != "cloud":
+            raise ValueError("%s is not a primary cloud zone" % place)
+        there = rows("the records", DDI + "dns/record", _filter='zone=="%s" and name_in_zone=="%s" and type=="%s"'
+                     % (zone["id"], name, rtype))
+        if any(all(norm(k, v) == norm(k, (r.get("rdata") or {}).get(k)) for k, v in data.items()) for r in there):
+            raise ValueError("it is already there")
+        body = {"zone": zone["id"], "name_in_zone": name, "type": rtype, "rdata": data}
+        return ("%s %s -> %s" % (rtype, full(name or "@", place.rstrip(".")), value), "dns/record", body,
+                (zone["id"], name, rtype, json.dumps({k: norm(k, v) for k, v in data.items()}, sort_keys=True)))
+    if kind not in ("block", "reserve"):
+        raise ValueError("kind must be record, block or reserve")
+    if rtype:
+        raise ValueError("leave type empty for a " + kind)
+    if place not in seen:
+        seen[place] = one("IP space", "ipam/ip_space", place)
+    space = seen[place]["id"]
+    try:
+        net = ipaddress.ip_network(value) if kind == "block" else ipaddress.ip_address(value)
+    except ValueError:
+        raise ValueError("value %s is not %s" % (value, "a network such as 198.51.100.0/24" if kind == "block"
+                                                 else "an address such as 198.51.100.10"))
+    if kind == "block":
+        address = str(net.network_address)
+        there = [r for r in rows("the address blocks", DDI + "ipam/address_block",
+                                 _filter='space=="%s" and address=="%s"' % (space, address))
+                 if r.get("cidr") == net.prefixlen]
+        body, text = {"address": address, "cidr": net.prefixlen, "space": space}, "Address block %s in %s" % (net, place)
+        if name:
+            body["name"] = name
+    else:
+        there = rows("the addresses", DDI + "ipam/address", _filter='space=="%s" and address=="%s"' % (space, net))
+        body, text = {"address": str(net), "space": space}, "Reserved address %s in %s" % (net, place)
+        if name:
+            body["comment"] = name
+    if there:
+        raise ValueError("it is already there")
+    return text, KINDS[kind], body, (space, kind, str(net))
+
+
+def bulk_survey(c):
+    """Read the file and check every row against the Portal. One bad row fails the plan."""
+    try:
+        with open(os.path.join(CHANGES, c.file), newline="") as f:
+            text = f.read()
+        table = list(csv.reader(io.StringIO(text)))
+    except (OSError, csv.Error, UnicodeDecodeError) as e:
+        raise Stop("Could not read changes/%s (%s)." % (c.file, getattr(e, "strerror", None) or e))
+    if not table or [h.strip().lower() for h in table[0]] != ["kind", "where", "name", "type", "value"]:
+        raise Stop("changes/%s must start with the line: kind,where,name,type,value" % c.file)
+    table = [(n, r) for n, r in enumerate(table[1:], 2) if any(x.strip() for x in r)]
+    if not table or len(table) > MAX_ROWS:
+        raise Stop("changes/%s has %d rows. Add 1 to %d at a time." % (c.file, len(table), MAX_ROWS))
+    s = {"account": account(), "items": []}
+    bad, seen, keys = [], {}, {}
+    for n, row in table:
+        try:
+            text_, kind, body, same_as = item(row, seen)
+        except ValueError as e:
+            bad.append("Row %d: %s." % (n, e))
+            continue
+        if same_as in keys:
+            bad.append("Row %d: the same as row %d." % (n, keys[same_as]))
+            continue
+        keys[same_as] = n
+        s["items"].append((text_, kind, body))
+    for line in bad[:SHOWN]:
+        say("row", "fail", line)
+    if bad:
+        raise Stop("%d of %d rows cannot be added, so nothing will be. Fix %s and plan again."
+                   % (len(bad), len(table), "them" if len(bad) > 1 else "it"))
+    s["check"] = digest(s["account"], c.file, text, s["items"])
+    return s
+
+
+def counts(items):
+    return [(WORDS[kind], sum(1 for i in items if i[1] == kind)) for kind in KINDS.values()
+            if any(i[1] == kind for i in items)]
+
+
+def bulk_plan(c):
+    s = bulk_survey(c)
+    listed([("add", "ok", "%s: %d to add" % w) for w in counts(s["items"])] +
+           [("add", "skip", "Adds " + i[0]) for i in s["items"]])
+    keep_plan("bulk", s["account"], s["check"])
+    if not JSON_OUT:
+        print("Add it within 5 minutes with: ./niosx bulk apply --file %s --check %s" % (c.file, s["check"]))
+    return True, ""
+
+
+def bulk_apply(c):
+    needs_ticket(c)
+    s = bulk_survey(c)
+    use_plan("bulk", c, s["account"], s["check"])
+    run = new_run("bulk", c.file, "", s["account"], c.ticket or "")
+    try:
+        for n, (text, kind, body) in enumerate(s["items"], 1):
+            make(run, "add", kind, text, body, c.ticket)
+            progress("add", "Added", n, len(s["items"]))
+        for w in counts(s["items"]):
+            say("add", "ok", "%s: %d added" % w)
+        run["status"] = "built"
+    except (Exception, KeyboardInterrupt) as e:
+        say("add", "fail", words(e))
+        run["status"] = "partial"
+    save(run)
+    ok = run["status"] == "built"
+    if not JSON_OUT:
+        print(("Added. Undo it with" if ok else "Stopped. Undo what this run added with")
+              + ": ./niosx bulk clear --run " + run["run"])
+    return ok, run["run"]
+
+
 # ---- arguments ----
 def zone_name(value):
     if not re.fullmatch(NAME, value):
@@ -320,7 +485,7 @@ def parse():
     p = Parser(prog="./niosx", description="Change many things in one Portal account, and clear exactly what "
                "a run added. Start with plan.")
     jobs = p.add_subparsers(dest="job", required=True)
-    run_id = matching(r"[a-z0-9-]+", "use the run id that copy printed")
+    run_id = matching(r"[a-z0-9-]+", "use the run id that copy or apply printed")
     view = matching(r"[A-Za-z0-9_.-]{1,64}", "use a DNS view name such as default")
     ticket = matching(r"[A-Za-z0-9_-]{1,64}", "use 1 to 64 letters, digits, - or _")
     zone = jobs.add_parser("zone", help="copy a DNS zone inside this account").add_subparsers(dest="cmd",
@@ -335,7 +500,18 @@ def parse():
         if cmd == "copy":
             s.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
             s.add_argument("--ticket", type=ticket, help="ticket number, saved as the change_ref tag")
-    for job in (zone,):
+    bulk = jobs.add_parser("bulk", help="add many from a file in changes/").add_subparsers(dest="cmd",
+                                                                                            required=True)
+    for cmd, about in (("plan", "check every row and list what apply would add, and add nothing"),
+                       ("apply", "add the rows the plan listed")):
+        s = bulk.add_parser(cmd, help=about)
+        s.add_argument("--file", required=True, help="a file in changes/, columns kind,where,name,type,value",
+                       type=matching(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,60}[.]csv", "use a file name in changes/, "
+                                     "such as new-names.csv"))
+        if cmd == "apply":
+            s.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
+            s.add_argument("--ticket", type=ticket, help="ticket number, saved as the change_ref tag")
+    for job in (zone, bulk):
         s = job.add_parser("clear", help="remove what one run added, newest first")
         s.add_argument("--run", required=True, type=run_id)
         s.add_argument("--dry-run", action="store_true", help="show what would go, remove nothing")
@@ -347,8 +523,10 @@ def parse():
 
 
 def command(c):
-    return {"plan": zone_plan, "copy": zone_copy, "clear": clear, "status": status}[c.cmd](c)
+    return {"plan": zone_plan if c.job == "zone" else bulk_plan, "copy": zone_copy, "apply": bulk_apply,
+            "clear": clear, "status": status}[c.cmd](c)
 
 
-shared.finish(parse, {cmd: command for cmd in ("plan", "copy", "clear", "status")}, ("copy", "clear"),
+shared.finish(parse, {cmd: command for cmd in ("plan", "copy", "apply", "clear", "status")},
+              ("copy", "apply", "clear"),
               "Another build, copy or clear is running. Try again when it finishes.")
