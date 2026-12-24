@@ -138,7 +138,8 @@ def build(c):
     try:
         for n, (step, kind, text, body) in enumerate(things(c)):
             say(step, "start", text)
-            entry = {"step": step, "kind": kind, "mark": "%s-%d" % (run["run"], n), "text": text, "id": ""}
+            entry = {"step": step, "kind": kind, "mark": "%s-%d" % (run["run"], n), "text": text, "id": "",
+                     "at": time.time()}
             body = dict(body(ids), tags={"Site": c.name, "Region": c.region, "Owner": c.owner,
                                          "niosx_demo": entry["mark"]})
             run["made"].append(entry)

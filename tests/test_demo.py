@@ -218,11 +218,45 @@ def _(ws):
         steps, _ = json_lines(out, False)
         same((rc, steps[0]["state"]), (1, "fail"), "exit and first line")
         assert "DNS name www.acme-bank.lab.example.com -> 10.0.0.10 may be left" in steps[0]["text"], "not named"
-    same((sent(ws, "DELETE"), made(ws), record(ws)["status"]), (SITE[::-1], [""], "partial"), "what stayed")
-    same(states(ws), [("partial", "Stopped part way, 1 left to clear")], "status")
+    same((sent(ws, "DELETE"), made(ws), record(ws)["status"]), ([], SITE + [""], "clearing"), "nothing older removed")
+    same(states(ws), [("clearing", "Clear stopped part way, 4 left")], "status")
     portal(ws, add={"dns/record/50": {"tags": {"niosx_demo": mark}}})        # the create lands after all
     rc, out = demo(ws, "clear", "--run", run_id)
-    same((rc, sent(ws, "DELETE")[-1], portal(ws), record(ws)["status"]), (0, "dns/record/50", {}, "cleared"), "later")
+    same((rc, sent(ws, "DELETE"), portal(ws), record(ws)["status"]), (0, ["dns/record/50"] + SITE[::-1], {},
+         "cleared"), "later")
+
+
+@test("a create with no sign of it 10 minutes later was never made, and clear goes on")
+def _(ws):
+    demo(ws, "build", *ARGS, STUB_PORTAL_FAIL="500 POST /api/ddi/v1/dns/record")
+    path = os.path.join(ws.dir, "runs", record(ws)["run"] + ".json")
+    rec = json.load(open(path))
+    rec["made"][3]["at"] -= 601
+    json.dump(rec, open(path, "w"))
+    rc, out = demo(ws, "clear", "--run", rec["run"])
+    same((rc, sent(ws, "DELETE"), portal(ws), made(ws)), (0, SITE[::-1], {}, []), "after clear")
+    assert "Already gone: DNS name www.acme-bank" in out, "not said"
+
+
+@test("clear reads every page of what is inside, takes no unreadable answer as empty, and checks the tag")
+def _(ws):
+    demo(ws, "build", *ARGS)
+    run_id = record(ws)["run"]
+    portal(ws, add={"dns/record/9%d" % n: {"zone": SITE[2], "type": "A", "absolute_name_spec": "x%d.acme-bank." % n}
+                    for n in range(3)})
+    rc, out = demo(ws, "clear", "--run", run_id, "--dry-run", STUB_PAGE_CAP="2")
+    assert rc == 1 and "did not make: A x0.acme-bank" in out and "x2.acme-bank" in out, "a later page was missed"
+    state = json.load(open(os.path.join(ws.dir, "portal.json")))     # leave the zone with only its own names
+    for k in ("dns/record/90", "dns/record/91", "dns/record/92"):
+        del state["live"][k]
+    json.dump(state, open(os.path.join(ws.dir, "portal.json"), "w"))
+    rc, out = demo(ws, "clear", "--run", run_id, STUB_PORTAL_FAIL="garbled GET /api/ddi/v1/dns/record")
+    same((rc, sent(ws, "DELETE"), made(ws)), (1, ALL[::-1][:5], SITE), "with an answer that is not a list")
+    assert "something that is not a list" in out, "not said"
+    portal(ws, add={SITE[0]: {"name": "tester-acme-bank", "tags": {"niosx_demo": "someone-else"}}})
+    rc, out = demo(ws, "clear", "--run", run_id)
+    same((rc, sent(ws, "DELETE"), made(ws)), (1, ALL[::-1][:7], [SITE[0]]), "an object that is not ours")
+    assert "does not carry this run's tag" in out, "not said"
 
 
 for how in ("lost", "noid"):

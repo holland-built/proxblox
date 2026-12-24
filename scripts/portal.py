@@ -4,7 +4,7 @@ clear by recorded id, status, and the final JSON line.
 Each object goes into the run record before its create is sent, under a tag only that object carries, and
 its id is filled in when the Portal answers. Clear deletes by recorded id, newest first.
 """
-import argparse, fcntl, functools, json, os, re, subprocess, sys, tempfile
+import argparse, fcntl, functools, json, os, re, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV = os.environ.get
@@ -14,10 +14,11 @@ DDI = "/api/ddi/v1/"
 NEW_KEY = "Get a key under your name > API Keys and save it in terraform/secrets.auto.tfvars."
 # What to read before a delete: the kinds that can sit inside, and the field that points back.
 INSIDE = {"dns/auth_zone": [("dns/record", "zone")],
-          "ipam/address_block": [("ipam/subnet", "parent"), ("ipam/address_block", "parent")],
+          "ipam/address_block": [("ipam/subnet", "parent"), ("ipam/address_block", "parent"), ("ipam/address", "parent")],
           "ipam/ip_space": [("ipam/address_block", "space"), ("ipam/subnet", "space")]}
 JSON_OUT = "--json" in sys.argv
 FINAL = {}      # more fields for the final JSON line, such as a plan's check
+LANDS = 600     # seconds after which a create with no clear answer and no sign of it was never made
 
 
 class Stop(Exception):
@@ -89,8 +90,8 @@ def key():
     return k
 
 
-def portal(method, path, body=None, **query):
-    """One Portal call. The key goes in on stdin, never on the command line."""
+def call(method, path, body=None, **query):
+    """One Portal call: the code and the text of the answer. The key goes in on stdin, never on the command line."""
     cmd = ["curl", "-q", "-s", "-K", "-", "--connect-timeout", "5", "--max-time", "30", "-w", "\n%{http_code}"]
     if method != "GET":
         cmd += ["-X", method]
@@ -101,18 +102,44 @@ def portal(method, path, body=None, **query):
     out = subprocess.run(cmd + [CSP + path], input='header = "Authorization: Token %s"\n' % key(),
                          capture_output=True, text=True).stdout
     text, _, code = out.rpartition("\n")
+    return int(code) if code.isdigit() else 0, text
+
+
+def portal(method, path, body=None, **query):
+    code, text = call(method, path, body, **query)
     try:
         data = json.loads(text)
     except ValueError:
         data = {}
-    return int(code) if code.isdigit() else 0, data if isinstance(data, dict) else {}
+    return code, data if isinstance(data, dict) else {}
 
 
 def rows(what, path, **query):
-    code, data = portal("GET", path, **query)
-    if code != 200:
-        raise Stop("Could not read %s (the Portal answered %s)." % (what, code or "nothing"))
-    return data.get("results") or []        # nothing matched comes back as a bare {}
+    """One page of a list. An answer that is not a list is not taken as an empty one."""
+    code, text = call("GET", path, **query)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    found = data.get("results") if isinstance(data, dict) else None
+    if code != 200 or not (isinstance(found, list) or data == {}):     # nothing matched comes back as a bare {}
+        raise Stop("Could not read %s (the Portal answered %s)." % (
+            what, code if code != 200 else "with something that is not a list") if code else "nothing")
+    return found or []
+
+
+def every(what, path, most=None, **query):
+    """A whole list, page by page in id order. Only an empty page ends it: a short one may be the Portal's cap."""
+    out, seen = [], set()
+    while True:
+        page = rows(what, path, _order_by="id", _limit=1000, _offset=len(out), **query)
+        if not page or most is not None and len(out) > most:
+            return out
+        for r in page:
+            if r.get("id") in seen:
+                raise Stop("%s changed while it was read. Try again." % what[0].upper() + what[1:])
+            seen.add(r.get("id"))
+            out.append(r)
 
 
 def account():
@@ -127,22 +154,32 @@ def account():
 
 
 # ---- clear and status, by run record ----
-def strangers(obj, oid, ours):
-    """What sits inside this object that the run did not make. A zone's own records are the apex SOA and
-    NS the Portal made itself (source SYSTEM only): nothing else, whenever it was added."""
+def held(obj, oid, tag):
+    """Read it by id: None when it is gone. It must still carry the tag only this object was made with."""
+    code, data = portal("GET", DDI + oid)
+    if code == 404:
+        return None
+    found = data.get("result") if code == 200 else None
+    if not isinstance(found, dict):
+        raise Stop("Could not read %s (the Portal answered %s), so it was left alone."
+                   % (obj["text"], code or "nothing"))
+    if (found.get("tags") or {}).get(tag) != obj["mark"]:
+        raise Stop("%s does not carry this run's tag, so it was left alone." % obj["text"])
+    return found
+
+
+def strangers(obj, oid, ours, found):
+    """What sits inside this object that the run did not make, read in full. A zone's own records are the apex
+    SOA and NS the Portal made itself (source SYSTEM only): nothing else, whenever it was added."""
     inside = [r for child, field in INSIDE.get(obj["kind"], [])
-              for r in rows("what is inside it", DDI + child, _filter='%s=="%s"' % (field, oid))]
-    if obj["kind"] == "dns/auth_zone":      # every zone: read it, then look for zones under it in its view
-        code, data = portal("GET", DDI + oid)
-        zone = data.get("result") or {}
-        if code == 200 and zone.get("fqdn") and zone.get("view"):
-            name = zone["fqdn"].rstrip(".")
-            inside += [z for z in rows("the zones under it", DDI + "dns/auth_zone",
-                                       _filter='fqdn~"%s" and view=="%s"' % (name, zone["view"]))
-                       if z.get("fqdn", "").rstrip(".").endswith("." + name)]
-        elif code != 404:                   # already gone needs no check; unreadable is not a reason to skip it
-            raise Stop("Could not read %s (the Portal answered %s), so it was left alone."
-                       % (obj["text"], code or "nothing"))
+              for r in every("what is inside " + obj["text"], DDI + child, _filter='%s=="%s"' % (field, oid))]
+    if obj["kind"] == "dns/auth_zone":      # and zones under it in its view
+        name = (found.get("fqdn") or "").rstrip(".")
+        if not name or not found.get("view"):
+            raise Stop("Could not read the name of %s, so it was left alone." % obj["text"])
+        inside += [z for z in every("the zones under " + obj["text"], DDI + "dns/auth_zone",
+                                    _filter='fqdn~"%s" and view=="%s"' % (name, found["view"]))
+                   if z.get("fqdn", "").rstrip(".").endswith("." + name)]
 
     def own(r):     # the Portal marks the records a zone makes itself SYSTEM; nobody else can add one
         return not r.get("name_in_zone") and r.get("type") in ("SOA", "NS") and r.get("source") == ["SYSTEM"]
@@ -160,7 +197,6 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
     if account() != run["account"]:
         raise Stop("This %s was built on a different account than this API key is on. Nothing was removed." % noun)
     ours = {o["id"] for o in run["made"]}
-    left = []
     if not run["made"]:
         say("run", "skip", "Nothing left to remove.")
     elif not c.dry_run:
@@ -169,30 +205,31 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
             run["clear_ticket"] = ticket
         save(run)
     for obj in reversed(list(run["made"])):         # newest first
-        step, text, oid, why = obj["step"], obj["text"], obj["id"], ""
-        if not oid:     # its create got no clear answer: look for the tag only it carries
-            code, data = portal("GET", DDI + obj["kind"], _tfilter='%s=="%s"' % (tag, obj["mark"]))
-            found = data.get("results") or []
-            if code != 200 or len(found) > 1:
-                why = "%s may be left in the Portal: it could not be looked up (the Portal answered %s)." % (
-                    text, code or "nothing")
-            elif not found:     # not there now, but a create that timed out can still land: keep it on record
-                left.append(text)
-                say(step, "fail", "%s may be left in the Portal: its create got no clear answer and there is "
-                    "no sign of it yet. Run clear again later." % text)
-                continue
-            else:
-                oid = found[0]["id"]
+        step, text, oid, why, found = obj["step"], obj["text"], obj["id"], "", None
+        try:
+            if not oid:     # its create got no clear answer: look for the tag only it carries
+                try:
+                    found = every("its tag", DDI + obj["kind"], _tfilter='%s=="%s"' % (tag, obj["mark"]))
+                except Stop as e:
+                    raise Stop("%s may be left in the Portal: it could not be looked up. %s" % (text, e))
+                if len(found) > 1:
+                    raise Stop("%s may be left in the Portal: %d objects carry its tag." % (text, len(found)))
+                if not found and time.time() - obj.get("at", 0) < LANDS:     # a create that timed out can still land
+                    raise Stop("%s may be left in the Portal: its create got no clear answer and there is no sign "
+                               "of it yet. Run clear again in 10 minutes." % text)
+                oid = found[0]["id"] if found else ""
                 ours.add(oid)
-        if not why:
-            inside = strangers(obj, oid, ours)
+            found = held(obj, oid, tag) if oid else None
+            inside = strangers(obj, oid, ours, found) if found else []
             if inside:
-                why = "%s holds something this %s did not make: %s. It was left alone." % (
-                    text, noun, ", ".join(inside))
+                raise Stop("%s holds something this %s did not make: %s. It was left alone." % (
+                    text, noun, ", ".join(inside)))
+        except Stop as e:
+            why = str(e)
         if c.dry_run and not why:
-            say(step, "skip", "Would remove " + text, oid)
+            say(step, "skip", ("Would remove " if found else "Already gone: ") + text, oid)
             continue
-        if not why:
+        if not why and found:
             say(step, "start", "Removing " + text, oid)
             code = portal("DELETE", DDI + oid)[0]
             if code not in (200, 204, 404):
@@ -202,11 +239,11 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
             return False, c.run
         run["made"].remove(obj)
         save(run)
-        say(step, "ok", "Removed " + text, oid)
+        say(step, "ok", ("Removed " if found else "Already gone: ") + text, oid)
     if not c.dry_run:
-        run["status"] = "partial" if left else "cleared"
+        run["status"] = "cleared"
         save(run)
-    return not left, c.run
+    return True, c.run
 
 
 def status(c, job=None, empty="No demos to clear."):

@@ -11,8 +11,11 @@ then the JSON body. What it holds lives in portal.json beside the stub log.
   STUB_PORTAL_FAIL      "<how> <METHOD> <path>", for calls that start so. <how> is
                         a code to answer with, "lost" (made, but no reply comes
                         back), "noid" (made, but the reply names no id) or
-                        "vanish" (the reply names an id, but nothing is kept)
+                        "vanish" (the reply names an id, but nothing is kept),
+                        "alter" (kept with its TTL one more than was sent) or
+                        "garbled" (a list answers 200 with a body that is not JSON)
   STUB_PAGE_FAIL        a list read from this _offset on answers 500
+  STUB_PAGE_CAP         a list page holds at most this many, whatever _limit asks
 
 DNS views are found by name: default (dns/view/1) and lab (dns/view/2). Lists
 come in id order and honour _limit and _offset, as the real ones do.
@@ -66,7 +69,7 @@ elif method == "GET" and path.startswith(DDI) and terms:
                      for f in [o.get("tags", {}) if flt.startswith("_t") else o] for k, op, v in terms)]
     found.sort(key=lambda o: o["id"])
     start = int(query.get("_offset", 0))
-    found = found[start:start + int(query.get("_limit", 10**9))]
+    found = found[start:start + min(int(query.get("_limit", 10**9)), int(env("STUB_PAGE_CAP", 10**9)))]
     body = {"results": found} if found else {}
 elif method == "POST":
     made = json.loads(args[args.index("-d") + 1])
@@ -78,6 +81,8 @@ elif method == "POST":
     st["on_record"].append((tags.get("niosx_demo") or tags.get("niosx_change")) in marks)
     st["n"] += 1
     oid = "%s/%d" % (kind, st["n"])
+    if hit and how == "alter":
+        made["ttl"] = made.get("ttl", 0) + 1
     if not (hit and how == "vanish"):
         st["live"][oid] = made
     if kind == "dns/auth_zone":      # a zone makes its own SOA and NS
@@ -89,7 +94,7 @@ elif method == "POST":
                                               "absolute_name_spec": made["fqdn"] + ".",
                                               "rdata": {"dname": "ns.elsewhere.example.net."}}
     code, body = 201, {"result": {"id": oid}}
-    if hit and how != "vanish":
+    if hit and how not in ("vanish", "alter"):
         code, body = (0, {}) if how == "lost" else (201, {})
 elif method == "DELETE":
     code = 204 if st["live"].pop(kind, None) is not None else 404
@@ -97,4 +102,4 @@ elif method == "DELETE":
 with open(store, "w") as f:
     json.dump(st, f)
 print(code)
-print(json.dumps(body))
+print("<html>not json" if hit and how == "garbled" and query else json.dumps(body))

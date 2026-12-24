@@ -86,7 +86,8 @@ def new_run(job, name, region, acct, ticket, **more):
 
 def make(run, step, kind, text, body, ticket):
     """One create: on record first, under its own tag, then its id. Stops on a refusal or an unclear answer."""
-    entry = {"step": step, "kind": kind, "mark": "%s-%d" % (run["run"], len(run["made"])), "text": text, "id": ""}
+    entry = {"step": step, "kind": kind, "mark": "%s-%d" % (run["run"], len(run["made"])), "text": text, "id": "",
+             "at": time.time()}
     tags = dict(body.get("tags") or {}, **{TAG: entry["mark"]})
     if ticket:
         tags["change_ref"] = ticket
