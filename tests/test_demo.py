@@ -164,7 +164,6 @@ def _(ws):
     same(rc, 0, "exit")
     assert "OK    DNS query: tester-250 answers www.acme-bank.lab.example.com with 10.0.0.10" in out, "not proved"
     same(portal(ws)["dns/auth_zone/3"]["internal_secondaries"], [{"host": "dns/host/1"}], "zone's server")
-    same(record(ws)["made"][2]["ns"], "ns1.lab.example.com", "the server whose NS is the zone's own")
     assert asked and not asked[0][2] & 1 and b"\3www\x09acme-bank\3lab\7example\3com\0" in asked[0], "wrong query"
     same(([o["step"] for o in record(ws)["made"]], sent(ws, "POST")[:1]), (["site", "block"] + ["dns"] * 6,
          ["ipam/ip_space"]), "the server is never recorded")
@@ -203,7 +202,7 @@ def _(ws):
     same((rc, steps[-1]["step"], steps[-1]["state"]), (1, "dns", "fail"), "the failed step")
     assert "was refused by the Portal (400)" in steps[-1]["text"], "no plain reason"
     same((record(ws)["status"], made(ws), sorted(portal(ws))), ("partial", SITE, sorted(SITE)), "what was left")
-    same((len(sent(ws, "POST")), record(ws)["made"][2]["ns"]), (4, ""), "creates, the zone's server")
+    same(len(sent(ws, "POST")), 4, "creates")
     rc, out = demo(ws, "clear", "--run", run_id, "--json")
     json_lines(out, True)
     same((rc, sent(ws, "DELETE"), portal(ws), record(ws)["status"]), (0, SITE[::-1], {}, "cleared"), "after clear")
@@ -273,6 +272,9 @@ STRANGERS = [   # someone else's object, where it sits, what clear names, and ho
     ("dns/record/90", {"zone": SITE[2], "type": "A", "absolute_name_spec": "extra.acme-bank.lab.example.com."},
      "DNS zone acme-bank.lab.example.com holds something this demo did not make: A extra.acme-bank", 5),
     ("dns/record/94", {"zone": SITE[2], "type": "NS", "name_in_zone": "", "absolute_name_spec": "acme-bank.lab."},
+     "DNS zone acme-bank.lab.example.com holds something this demo did not make: NS acme-bank", 5),
+    ("dns/record/95", {"zone": SITE[2], "type": "NS", "name_in_zone": "", "source": ["STATIC", "SYSTEM"],
+                       "absolute_name_spec": "acme-bank.lab."},
      "DNS zone acme-bank.lab.example.com holds something this demo did not make: NS acme-bank", 5),
     ("dns/auth_zone/93", {"fqdn": "east.acme-bank.lab.example.com.", "view": "dns/view/1"},
      "DNS zone acme-bank.lab.example.com holds something this demo did not make: east.acme-bank", 5),
