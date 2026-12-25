@@ -229,6 +229,20 @@ def _(ws):
     same((sent(ws, "POST"), runs(ws)), ([], []), "what was made")
 
 
+@test("the Portal raising the zone's serial after the plan does not refuse a record at the zone's own name")
+def _(ws):
+    for change, code in (({"rdata": {"mname": "ns.example.com.", "serial": 4}, "updated_at": "later"}, 0),
+                         ({"rdata": {"mname": "other.example.com.", "serial": 4}}, 1)):
+        soa = {"zone": "dns/auth_zone/500", "name_in_zone": "", "type": "SOA", "updated_at": "now",
+               "rdata": {"mname": "ns.example.com.", "serial": 3}}
+        seed(ws, dict(THERE, **{"dns/record/502": soa}))
+        setup(ws, HEAD + "record,example.com,@,MX,10 mail.example.com.\n")
+        check = plan(ws)[2]
+        portal(ws, add={"dns/record/502": dict(soa, **change)})
+        rc, out = bulk(ws, "apply", "--file", "new.csv", "--check", check)
+        assert rc == code and ("Something changed since the plan" in out) == bool(code), out[-300:]
+
+
 @test("clear stops at a network someone else put in a block the run added")
 def _(ws):
     setup(ws)

@@ -146,6 +146,34 @@ def _(ws):
     assert rc == 1 and "example.com is not a primary cloud zone" in steps[-1]["text"], "not cloud"
 
 
+@test("the Portal raising a zone's own serial after the plan does not refuse the copy, a real SOA edit does")
+def _(ws):
+    def soa(oid, **data):
+        path = os.path.join(ws.dir, "portal.json")
+        state = json.load(open(path))
+        held = next(state[k][oid] for k in ("live", "own") if oid in state[k])
+        held.setdefault("rdata", {}).update(data)
+        json.dump(state, open(path, "w"))
+    setup(ws)
+    soa("dns/record/501", serial=3)
+    check = plan(ws, *COPY)[2]
+    soa("dns/record/501", serial=4)
+    rc, out = niosx(ws, "zone", "copy", *COPY, "--check", check)
+    assert rc == 0 and "Copied to" in out, "a new serial: " + out[-300:]
+    state = json.load(open(os.path.join(ws.dir, "portal.json")))
+    there = [i for i, r in state["own"].items() if r.get("type") == "SOA"]
+    assert there, "the copy has an SOA"
+    check = plan(ws, *COPY)[2]
+    for oid in there:
+        soa(oid, serial=9)
+    rc, out = niosx(ws, "zone", "copy", *COPY, "--check", check)
+    assert rc == 0, "a new serial in the zone copied to: " + out[-300:]
+    check = plan(ws, *COPY)[2]
+    soa("dns/record/501", mname="other.example.com.")
+    rc, out = niosx(ws, "zone", "copy", *COPY, "--check", check)
+    assert rc == 1 and "Something changed since the plan" in out, "an SOA edit"
+
+
 @test("copy refuses a plan that is stale, old, used or never made, and makes nothing")
 def _(ws):
     setup(ws)

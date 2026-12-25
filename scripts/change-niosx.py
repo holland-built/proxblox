@@ -163,6 +163,12 @@ def zone_in(fqdn, view, what):
     return found[0] if found else None
 
 
+def data_of(r):
+    """A record's data. The Portal raises a zone's SOA serial by itself seconds after a change, so that is left out."""
+    data = r.get("rdata") or {}
+    return {k: v for k, v in data.items() if k != "serial"} if (r.get("type") or "").upper() == "SOA" else data
+
+
 def records(zone, fqdn):
     """Every record of a zone, page by page until an empty page. A read that is not complete stops it."""
     try:
@@ -173,7 +179,7 @@ def records(zone, fqdn):
     if len(found) > LIMIT:
         raise Stop("%s has more than 5,000 records. Copy up to 5,000 at a time." % fqdn)
     return sorted(({"id": r.get("id"), "name": (r.get("name_in_zone") or "@").lower(),
-                    "type": (r.get("type") or "").upper(), "rdata": r.get("rdata") or {}, "ttl": r.get("ttl"),
+                    "type": (r.get("type") or "").upper(), "rdata": data_of(r), "ttl": r.get("ttl"),
                     "comment": r.get("comment") or "", "disabled": bool(r.get("disabled")),
                     "tags": user_tags(r.get("tags"))} for r in found), key=lambda r: r["id"] or "")
 
@@ -382,7 +388,8 @@ def item(row, seen, reads):
             raise ValueError("%s is not a primary cloud zone" % place)
         there = shared.every("the records", DDI + "dns/record", _filter='zone=="%s" and name_in_zone=="%s"'
                              % (zone["id"], name))
-        reads.append(there)
+        reads.append([[data_of(r)] + [r.get(k) for k in ("id", "type", "ttl", "comment", "disabled", "tags")]
+                      if r.get("type") == "SOA" else r for r in there])
         if any(r.get("type") == rtype and all(norm(k, v) == norm(k, (r.get("rdata") or {}).get(k))
                                               for k, v in data.items()) for r in there):
             raise ValueError("it is already there")

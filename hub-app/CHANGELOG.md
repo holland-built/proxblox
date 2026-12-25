@@ -1,3 +1,7 @@
+# 1.2.2
+
+- Copying a zone right after building a demo is no longer refused with "Something changed since the plan".
+
 # 1.2.1
 
 - The Proxblox name stays on one line, and the menu gets its own row on laptop screens.

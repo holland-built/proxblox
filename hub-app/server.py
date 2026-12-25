@@ -10,7 +10,7 @@ ROOT = APP.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import portal
 
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
          "/style.css": ("web/style.css", "text/css"), "/icon.svg": ("icon.svg", "image/svg+xml"),
          "/inter.woff2": ("web/inter.woff2", "font/woff2")}
