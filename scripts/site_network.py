@@ -1,0 +1,182 @@
+"""Network additions and a read-only comparison with the regional demo template."""
+import ipaddress
+import json
+import os
+import re
+
+from portal import DDI, ENV, HERE, Stop, every, say
+
+
+def demo_template():
+    with open(os.path.join(HERE, "scripts", "demo-template.json")) as f:
+        template = json.load(f)
+    if ENV("HUB_DEMO") == "1":
+        template["blocks"] = {"Americas": "192.0.2.0/24", "Europe": "198.51.100.0/24",
+                              "Asia Pacific": "203.0.113.0/24"}
+    return template
+
+
+def arguments(parser):
+    parser.add_argument("--space", required=True, help="IP space name")
+    parser.add_argument("--address", required=True, help="network and size, such as 192.0.2.0/24")
+    parser.add_argument("--name", required=True, help="name for the network")
+    parser.add_argument("--kind", choices=("subnet", "block"), default="subnet")
+    parser.add_argument("--range", help="optional DHCP range in a subnet, such as 192.0.2.10-192.0.2.40")
+
+
+def space_named(name):
+    if not re.fullmatch(r'[^"\\\x00-\x1f]{1,253}', name) or not name.strip():
+        raise Stop("Use an IP space name without quotes, backslashes or control characters.")
+    spaces = every("IP spaces", DDI + "ipam/ip_space", _filter='name=="%s"' % name)
+    if len(spaces) != 1:
+        raise Stop("Expected one IP space named %s. Found %d." % (name, len(spaces)))
+    return spaces[0]
+
+
+def networks(space):
+    query = 'space=="%s"' % space["id"]
+    for kind in ("address_block", "subnet"):
+        for row in every("networks", DDI + "ipam/" + kind, _filter=query):
+            try:
+                net = ipaddress.ip_network("%s/%s" % (row["address"], row["cidr"]))
+            except (KeyError, ValueError):
+                raise Stop("Could not read the address and size of a network in this IP space.")
+            yield kind, net, row
+
+
+def check_range(space, start, end):
+    query = 'space=="%s"' % space["id"]
+    for kind, low, high in (("range", "start", "end"), ("address", "address", "address")):
+        for row in every("existing " + kind + " entries", DDI + "ipam/" + kind, _filter=query):
+            try:
+                first = ipaddress.ip_address(row[low])
+                last = ipaddress.ip_address(row[high])
+            except (KeyError, ValueError):
+                raise Stop("Could not check an existing %s against this DHCP range." % kind)
+            if first.version == last.version == 4 and first <= end and start <= last:
+                raise Stop("The DHCP range overlaps an existing %s at %s." % (kind, first))
+
+
+def network_survey(api, c):
+    try:
+        if "/" not in c.address or "%" in c.address:
+            raise ValueError
+        net = ipaddress.ip_network(c.address)
+    except ValueError:
+        raise Stop("Use the network's first address and size, such as 192.0.2.0/24.")
+    if not c.name.strip() or re.search(r"[\x00-\x1f]", c.name):
+        raise Stop("Give the network a name without control characters.")
+    account = api.account()
+    space = space_named(c.space)
+    parents = []
+    for kind, other, row in networks(space):
+        if not net.overlaps(other):
+            continue
+        if kind == "address_block" and net != other and net.subnet_of(other):
+            parents.append(row["id"])
+        else:
+            raise Stop("%s overlaps an existing %s %s in %s." % (net, kind.replace("_", " "), other, c.space))
+    label, kind = ("Subnet", "ipam/subnet") if c.kind == "subnet" else ("Address block", "ipam/address_block")
+    body = dict(space=space["id"], name=c.name, address=str(net.network_address), cidr=net.prefixlen)
+    items = [("%s %s (%s) in %s" % (label, net, c.name, c.space), kind, body)]
+    if c.range is not None:
+        try:
+            start, end = map(ipaddress.IPv4Address, c.range.split("-"))
+            if (c.kind != "subnet" or net.version != 4 or
+                    not net.network_address < start <= end < net.broadcast_address):
+                raise ValueError
+        except ValueError:
+            raise Stop("Give the first and last usable addresses in an IPv4 subnet, such as 192.0.2.10-192.0.2.40.")
+        check_range(space, start, end)
+        items.append(("DHCP range " + c.range, "ipam/range", dict(space=space["id"], start=str(start), end=str(end))))
+    return dict(account=account, items=items, state=api.digest(c.space, items, parents))
+
+
+def compare(api, c):
+    """The demo is one block, a zone and A records. Never make a plan or take a write lock."""
+    template = demo_template()
+    regions = template["blocks"]
+    if c.template and c.template not in regions:
+        raise Stop("Choose a template from " + ", ".join(regions) + ".")
+    space = space_named(c.space)
+    live = list(networks(space))
+    tags = space.get("tags") or {}
+    region = c.template or tags.get("Region")
+    if not region:
+        matches = [r for r, cidr in regions.items() if any(k == "address_block" and str(n) == cidr
+                                                           for k, n, row in live)]
+        if len(matches) == 1:
+            region = matches[0]
+    if region not in regions:
+        raise Stop("Could not identify the template. Use --template with " + ", ".join(regions) + ".")
+    block = ipaddress.ip_network(regions[region])
+    site = tags.get("Site") or c.space
+    owner = tags.get("Owner")
+    if owner and c.space.startswith(owner + "-"):
+        site = c.space[len(owner) + 1:]
+    elif not tags.get("Site"):
+        names = [row.get("name") for kind, net, row in live if kind == "address_block" and net == block]
+        if len(names) == 1 and names[0] and c.space.endswith("-" + names[0]):
+            site = names[0]
+    if not re.fullmatch(r"[a-zA-Z0-9.-]+", site):
+        raise Stop("Could not determine the DNS site name from the Site tag or IP space.")
+    expected = {"Site": site, "Region": region}
+    if c.space.endswith("-" + site):
+        expected["Owner"] = c.space[:-(len(site) + 1)]
+    findings = []
+
+    def check_tags(label, row):
+        for key, want in expected.items():
+            value = (row.get("tags") or {}).get(key)
+            if value != want:
+                findings.append("%s tag %s on %s. Expected %s, found %s." %
+                                ("Missing" if value is None else "Changed", key, label, want, value))
+
+    check_tags(c.space, space)
+    matched = False
+    for kind, net, row in live:
+        if kind != "address_block" or net != block or matched:
+            findings.append("Extra %s %s." % (kind.replace("_", " "), net))
+        else:
+            matched = True
+            if row.get("name") != site:
+                findings.append("Changed block name. Expected %s, found %s." % (site, row.get("name") or "none"))
+        check_tags(str(net), row)
+    if not matched:
+        findings.append("Missing address block %s." % block)
+
+    fqdn = site + "." + template["dns_parent"]
+    view = api.view_id(template["dns_view"])
+    zones = every("DNS zones", DDI + "dns/auth_zone", _filter='fqdn=="%s" and view=="%s"' % (fqdn, view))
+    if len(zones) > 1:
+        raise Stop("More than one DNS zone matches " + fqdn + ".")
+    if not zones:
+        findings.append("Missing DNS zone %s." % fqdn)
+    else:
+        zone = zones[0]
+        check_tags(fqdn, zone)
+        if zone.get("primary_type") != "cloud":
+            findings.append("Changed DNS zone %s. Expected a primary cloud zone." % fqdn)
+        names = {name: str(block[10 + i]) for i, name in enumerate(template["names"])}
+        records = every("DNS records", DDI + "dns/record", _filter='zone=="%s"' % zone["id"])
+        for record in records:
+            name = (record.get("name_in_zone") or "").lower()
+            kind = record.get("type")
+            if not name and kind in ("NS", "SOA") and record.get("source") == ["SYSTEM"]:
+                continue
+            if kind != "A" or name not in names:
+                findings.append("Extra %s record %s." % (kind, name or "@"))
+                continue
+            check_tags(name, record)
+            want = names.pop(name)
+            address = (record.get("rdata") or {}).get("address")
+            if address != want or record.get("disabled"):
+                findings.append("Changed A record %s. Expected %s, found %s." %
+                                (name, want, "disabled" if record.get("disabled") else address))
+        findings.extend("Missing A record %s (%s)." % item for item in names.items())
+
+    for text in findings:
+        say("compare", "skip", text)
+    say("compare", "ok", "%s compared with %s. %d differences." % (c.space, region, len(findings))
+        if findings else "%s matches the %s template." % (c.space, region))
+    return True, ""
