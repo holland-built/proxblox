@@ -1,0 +1,96 @@
+@font-face { font-family: Inter; src: url(inter.woff2); font-weight: 100 900 }
+:root {
+    --ink: #1b1d24; --soft: #565964; --line: #dedfe3; --edge: #80848f;
+    --green: #12593f; --btn: #171c26; --red: #9a2c12;
+}
+* { box-sizing: border-box }
+body { margin: 0; background: white; color: var(--ink); font: 16px/1.5 Inter, system-ui, sans-serif; overflow-wrap: anywhere }
+h1, h2, p, ul, ol { margin: 0; padding: 0 }
+h1 { font-size: 28px; line-height: 1.2; letter-spacing: -.025em }
+h2 { font-size: 20px; line-height: 1.3; letter-spacing: -.015em }
+.soft { color: var(--soft) }
+.ok, .number { color: var(--green); font-weight: 600 }
+.bad { color: var(--red); font-weight: 600 }
+:focus-visible { outline: 3px solid var(--green); outline-offset: 3px }
+.skip { position: absolute; left: -100vw; padding: 12px; background: white; color: var(--green) }
+.skip:focus { left: 5px; top: 5px }
+header { display: flex; align-items: center; min-height: 68px; padding: 0 36px; border-bottom: 1px solid var(--line); gap: 32px }
+header b { font-size: 20px; letter-spacing: -.015em }
+#account { margin-left: auto }
+nav { display: flex; align-self: stretch }
+nav button { padding: 0 16px; font-weight: 500; color: var(--soft); border: none; border-radius: 0 }
+nav button[aria-current] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -3px var(--green) }
+nav button:focus-visible { outline-offset: -3px }
+main { padding: 32px 36px 40px }
+body > div:not(:empty) { margin: 20px 36px 0 }
+button, input, select, .link {
+    font: inherit; color: inherit; min-height: 44px; min-width: 44px; max-width: 100%;
+    border: 1px solid var(--edge); border-radius: 8px; background: white;
+}
+button, .link { padding: 0 20px; font-weight: 600; cursor: pointer }
+.link { display: inline-flex; align-items: center; text-decoration: none }
+.primary { background: var(--btn); color: white; border: 0 }
+.quiet { border: 0; padding: 0; font-weight: 500; text-decoration: underline; text-underline-offset: 4px }
+button:disabled { cursor: default; color: var(--soft) }
+button:enabled:hover, .link:hover { background: #f4f5f5 }
+.primary:enabled:hover { background: var(--green) }
+form, label { display: grid; gap: 16px; max-width: 480px; grid-template-columns: minmax(0, 1fr) }
+label { gap: 6px; font-weight: 600 }
+input, select { padding: 0 12px; font-weight: 400; width: 100% }
+input::placeholder { color: var(--soft) }
+input[type=file] { padding: 6px }
+input::file-selector-button { font: inherit }
+form button { justify-self: start }
+#hint { margin-top: -12px }
+main > * + * { margin-top: 20px }
+.top, .right, .end, .actions { display: flex; gap: 24px; align-items: center; flex-wrap: wrap }
+.right { margin-left: auto }
+.state { margin-top: 6px }
+.cols, .walk li {
+    display: grid; grid-template-columns: 32px 170px minmax(0, 1fr) minmax(0, 1.05fr) 160px;
+    gap: 24px;
+}
+.cols { margin-top: 24px; font-weight: 500 }
+.walk { margin-top: 10px; border-top: 1px solid var(--line); list-style: none }
+.walk li { padding: 20px 0; border-bottom: 1px solid var(--line); align-items: start }
+.see { font-weight: 500; font-variant-numeric: tabular-nums }
+.see div { display: flex; justify-content: space-between; gap: 8px; max-width: 200px; padding: 2px 0 }
+.walk li > :last-child { justify-self: end }
+.end { margin-top: 24px; flex-wrap: nowrap }
+.end button { flex: none }
+table { width: 100%; border-collapse: collapse }
+th, td { text-align: left; padding: 12px 16px 12px 0; border-bottom: 1px solid var(--line) }
+th { color: var(--soft); font-weight: 500 }
+td:last-child { padding-right: 0 }
+td .actions { justify-content: end }
+.items { list-style: none }
+.items li { padding: 10px 0; border-bottom: 1px solid var(--line) }
+@media (max-width: 900px) {
+    header { flex-wrap: wrap; gap: 4px 16px; padding: 12px 16px 0 }
+    nav { order: 3; width: 100%; min-height: 48px; flex-wrap: wrap }
+    nav button { padding: 0 10px }
+    main { padding: 24px 16px 32px }
+    body > div:not(:empty) { margin: 16px 16px 0 }
+    .right { margin-left: 0 }
+    .cols { display: none }
+    .walk { margin-top: 20px }
+    .walk li { grid-template-columns: 24px minmax(0, 1fr); gap: 6px 12px }
+    .walk li > * { grid-column: 2 }
+    .walk li > .number { grid-column: 1 }
+    .walk li > :last-child { justify-self: start; margin-top: 6px }
+    thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden }
+    tr { display: block; border-top: 1px solid var(--line); padding: 12px 0 }
+    td { display: block; border: 0; padding: 1px 0 }
+    td .actions { justify-content: start }
+}
+@media (max-width: 470px) {
+    nav button { padding: 0 5px; letter-spacing: -.025em }
+}
+@media (max-width: 380px) {
+    nav button { width: 50% }
+    .end { flex-wrap: wrap; gap: 6px }
+}
+.lookup { line-height: 22px }
+@media (min-width: 901px) {
+    .walk li:has(.lookup) { grid-template-columns: 32px 170px minmax(0, 1fr) minmax(0, calc((100% - 458px) * 1.05 / 2.05 - 100px)) 260px }
+}
