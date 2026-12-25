@@ -83,6 +83,17 @@ def _(ws):
     same(sent(ws, "POST"), [], "writes")
 
 
+@test("a subnet holding another run's DHCP range cannot be removed")
+def _(ws):
+    seed(ws, THERE)
+    same(niosx(ws, "network", "apply", *SUBNET, "--check", plan(ws, SUBNET))[0], 0, "subnet")
+    portal(ws, add={"ipam/range/300": dict(space=SPACE, parent=made(ws)[0],
+                                          start="192.0.2.15", end="192.0.2.20")})
+    rc, out = niosx(ws, "network", "clear", "--run", record(ws)["run"])
+    assert rc != 0 and "192.0.2.15-192.0.2.20" in out
+    same(sent(ws, "DELETE"), [], "protected subnet")
+
+
 @test("a failed range leaves a partial network run that can be cleared")
 def _(ws):
     seed(ws, THERE)
