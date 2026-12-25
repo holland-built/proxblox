@@ -9,7 +9,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/scripts" "$stage/hub-app/web"
 cp hub-app/Dockerfile hub-app/.dockerignore niosx "$stage/"
-cp scripts/{lib.sh,portal.py,demo-niosx.py,change-niosx.py,demo-template.json} "$stage/scripts/"
+cp scripts/{lib.sh,portal.py,demo-niosx.py,change-niosx.py,site_network.py,site_lists.py,demo-template.json} "$stage/scripts/"
 cp hub-app/{server.py,practice.py,icon.svg} "$stage/hub-app/"
 for file in index.html app.js style.css inter.woff2; do
   if [ -f "hub-app/web/$file" ]; then cp "hub-app/web/$file" "$stage/hub-app/web/"; fi

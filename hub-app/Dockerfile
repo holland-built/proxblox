@@ -3,7 +3,7 @@ RUN apk add --no-cache bash curl && adduser -D -u 10001 app && mkdir /data && ch
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY niosx ./
-COPY scripts/lib.sh scripts/portal.py scripts/demo-niosx.py scripts/change-niosx.py scripts/demo-template.json scripts/
+COPY scripts/lib.sh scripts/portal.py scripts/demo-niosx.py scripts/change-niosx.py scripts/site_network.py scripts/site_lists.py scripts/demo-template.json scripts/
 COPY hub-app/server.py hub-app/practice.py hub-app/icon.svg hub-app/
 COPY hub-app/web/ hub-app/web/
 USER 10001

@@ -155,6 +155,67 @@ class Practice(unittest.TestCase):
     setUp = Server.setUp
     request = Server.request
 
+    def test_network_undo_respects_later_additions(self):
+        self.request("owner", dict(owner="alex"))
+        def add(fields):
+            confirm = self.request("plan", fields)["confirm"]
+            return dict(job=fields["job"], run=self.request("start", dict(fields, confirm=confirm))["run"])
+        block = add(dict(job="network", kind="block", space="practice", address="203.0.113.0/24", name="east"))
+        subnet = add(dict(job="network", kind="subnet", space="practice", address="203.0.113.0/25", name="office"))
+        reserve = add(dict(job="one", kind="reserve", where="practice", value="203.0.113.5"))
+        for parent in (block, subnet):
+            self.assertFalse(self.request("clear", parent)["ok"], self.lines)
+            self.assertNotIn("confirm", self.lines[-1])
+        for fields in (reserve, subnet, block):
+            confirm = self.request("clear", fields)["confirm"]
+            self.assertTrue(self.request("clear", dict(fields, dry_run=False, confirm=confirm))["ok"])
+
+    def test_network_lists_and_compare(self):
+        self.request("owner", dict(owner="alex"))
+        network = dict(job="network", kind="subnet", space="practice", address="198.51.100.0/24",
+                       name="branch", range="198.51.100.10-198.51.100.40", ticket="T-123")
+        sites = dict(job="lists", action="allow", name="web", domains="www.example.com")
+        for bad in (dict(network, kind="invalid"), dict(network, address="--help"),
+                    dict(sites, action="remove"), dict(sites, name="../bad")):
+            self.request("plan", bad, 400)
+        self.request("plan", dict(job="compare", space="practice"), 400)
+        self.request("compare", dict(space="practice", template="--help"), 400)
+        runs = []
+        for fields, change in [(network, dict(range="")), (sites, dict(action="block")),
+                               (dict(sites, domains="www.example.com\nmail.example.com"), dict(name="other"))]:
+            plan = self.request("plan", fields)
+            self.assertTrue(plan["ok"], self.lines)
+            self.assertNotIn("check", plan)
+            self.request("start", dict(fields, confirm=plan["confirm"], **change), 409)
+            start = dict(fields, confirm=self.request("plan", fields)["confirm"])
+            result = self.request("start", start)
+            self.assertTrue(result["ok"], self.lines)
+            self.request("start", start, 409)
+            runs.append(dict(job=fields["job"], run=result["run"]))
+        self.request("history", {})
+        self.assertEqual({(r["job"], r["run"]) for r in self.lines[:-1]}, {(r["job"], r["run"]) for r in runs})
+        store = self.root / "practice" / "portal.json"
+        before = store.read_bytes()
+        for template in ("", "Asia Pacific"):
+            comparison = self.request("compare", dict(space="practice", template=template))
+            self.assertTrue(comparison["ok"], self.lines)
+            self.assertNotIn("confirm", comparison)
+            self.assertIn("198.51.100.0/24", str(self.lines))
+        self.assertEqual(store.read_bytes(), before)
+        for fields in reversed(runs):
+            self.request("clear", dict(fields, dry_run=False), 409)
+            preview = self.request("clear", fields)
+            self.assertTrue(preview["ok"], self.lines)
+            undo = dict(fields, dry_run=False, confirm=preview["confirm"])
+            self.assertTrue(self.request("clear", undo)["ok"], self.lines)
+            self.request("clear", undo, 409)
+            if fields == runs[-1]:
+                self.assertIn("www.example.com", store.read_text())
+                self.assertNotIn("mail.example.com", store.read_text())
+        self.assertNotIn("www.example.com", store.read_text())
+        self.assertNotIn("198.51.100.", store.read_text())
+        self.assertFalse(Path(os.environ["STUB_LOG"]).exists(), "Practice used curl")
+
     def test_one_token(self):
         self.request("owner", dict(owner="alex"))
         for change in (dict(where="other.example.com"), dict(name="other"), dict(type="AAAA"),

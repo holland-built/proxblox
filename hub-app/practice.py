@@ -1,5 +1,5 @@
 """A private practice account. One CLI job at a time, each change saved before its reply."""
-import json, os, re, socket, threading, uuid
+import ipaddress, json, os, re, socket, threading, uuid
 from pathlib import Path
 
 CONFIG = Path(os.environ["NIOSX_CONFIG"])
@@ -7,11 +7,16 @@ STORE = CONFIG.with_name("portal.json")
 VIEW = "dns/view/default"
 SPACE = "ipam/ip_space/practice"
 ZONE = "dns/auth_zone/example"
+SITE_ZONE = "dns/auth_zone/practice"
+LISTS = "/api/atcfw/v1/named_lists"
 objects = json.loads(STORE.read_text()) if STORE.exists() else {
     VIEW: dict(name="default"),
     "dns/view/lab": dict(name="lab"),
-    SPACE: dict(name="practice"),
-    "ipam/subnet/example": dict(space=SPACE, address="192.0.2.0", cidr=24),
+    SPACE: dict(name="practice", tags=dict(Site="practice", Region="Americas")),
+    "ipam/address_block/practice": dict(space=SPACE, address="192.0.2.0", cidr=24, name="practice"),
+    "ipam/subnet/example": dict(space=SPACE, address="192.0.2.0", cidr=24, parent="ipam/address_block/practice"),
+    SITE_ZONE: dict(fqdn="practice.lab.example.com", view=VIEW, primary_type="cloud"),
+    "dns/record/practice": dict(zone=SITE_ZONE, name_in_zone="www", type="A", rdata=dict(address="192.0.2.10")),
     ZONE: dict(fqdn="example.com", view=VIEW, primary_type="cloud"),
     "dns/record/web": dict(zone=ZONE, name_in_zone="www", type="A", rdata=dict(address="192.0.2.10")),
     "dns/record/mail": dict(zone=ZONE, name_in_zone="mail", type="A", rdata=dict(address="192.0.2.11")),
@@ -34,9 +39,60 @@ def inventory(kind):
             yield dict(obj, id=oid)
 
 
+def saved(code, data):
+    tmp = STORE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(objects))
+    tmp.replace(STORE)
+    return code, data
+
+
+def named_lists(method, path, body, query):
+    if path == LISTS:
+        if method == "GET":
+            rows = [v for k, v in objects.items() if k.startswith(LISTS + "/")]
+            start = int(query.get("_offset", 0))
+            return 200, {"results": rows[start:start + int(query.get("_limit", 1000))]}
+        if method == "POST":
+            ident = uuid.uuid4().int % 2**48 + 1
+            obj = dict(body, id=ident, policies=[])
+            objects[LISTS + "/" + str(ident)] = obj
+            return saved(201, {"results": obj})
+    key = path.removesuffix("/items")
+    obj = objects.get(key)
+    if not obj:
+        return 404, {}
+    if method == "GET":
+        return 200, {"results": obj}
+    if method == "PATCH" and path.endswith("/items"):
+        items = obj.setdefault("items_described", [])
+        deleted = {entry["item"] for entry in body.get("deleted_items_described", [])}
+        items[:] = [entry for entry in items if entry["item"] not in deleted]
+        items.extend(body.get("inserted_items_described", []))
+        return saved(200, {"results": obj})
+    if method == "DELETE":
+        del objects[key]
+        return saved(204, {})
+    return 405, {}
+
+
+def parent_network(body):
+    address = ipaddress.ip_address(body.get("address") or body["start"])
+    parents = []
+    for kind in ("ipam/subnet", "ipam/address_block"):
+        for obj in inventory(kind):
+            if obj["space"] != body["space"]:
+                continue
+            network = ipaddress.ip_network((obj["address"], obj["cidr"]))
+            if address in network and network.prefixlen < body.get("cidr", address.max_prefixlen + 1):
+                parents.append((network.prefixlen, obj["id"]))
+    return max(parents, default=(0, None))[1]
+
+
 def request(method, path, body, query):
     if path == "/v2/current_user":
         return 200, {"result": {"account_id": "Practice"}}
+    if path.startswith(LISTS):
+        return named_lists(method, path, body, query)
     kind = "detail_hosts" if path == "/api/infra/v1/detail_hosts" else path.removeprefix("/api/ddi/v1/")
     if method == "GET":
         if kind.count("/") == 2:
@@ -56,6 +112,10 @@ def request(method, path, body, query):
         return 200, {"results": rows[start:start + limit]}
     if method == "POST":
         oid = kind + "/" + str(uuid.uuid4())
+        if kind in ("ipam/address", "ipam/range", "ipam/subnet", "ipam/address_block"):
+            parent = parent_network(body)
+            if parent:
+                body = dict(body, parent=parent)
         objects[oid] = body
         if kind == "dns/auth_zone":
             for t in ("NS", "SOA"):
@@ -71,10 +131,7 @@ def request(method, path, body, query):
         result = 204, {}
     else:
         return 405, {}
-    tmp = STORE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(objects))
-    tmp.replace(STORE)
-    return result
+    return saved(*result)
 
 
 def resolver(ip):

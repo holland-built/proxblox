@@ -3,6 +3,8 @@
 !scripts/lib.sh
 !scripts/demo-niosx.py
 !scripts/change-niosx.py
+!scripts/site_network.py
+!scripts/site_lists.py
 !scripts/demo-template.json
 !scripts/portal.py
 !hub-app/server.py
