@@ -24,7 +24,7 @@ function scenario(cases) {
         const run = 'run-' + ++serial
         const row = {run, name: name || file || to_zone, region: region || '', server,
             state: partial ? 'partial' : 'built', text: partial ? 'Stopped part way, 3 left to clear' : 'Built'}
-        runs[job].unshift(row)
+        runs[job].push(row)
         return run
     }
     if (!has('empty') && owner) {
@@ -32,6 +32,8 @@ function scenario(cases) {
             build({job: 'demo', name, region: 'Europe'})
         build({job: 'demo', name: has('long') ? 'very-long-demonstration-site' : 'acme-bank',
             region: 'Americas', server: has('no-server') ? '' : servers[0].server}, has('partial') || uncertain)
+        if (has('clearing')) Object.assign(runs.demo[0], {state: 'clearing', text: 'Clear stopped part way, 2 left'})
+        if (has('unreadable')) Object.assign(runs.demo[0], {state: 'partial', name: '', text: 'Run record cannot be read.'})
     }
     return async (path, body, res) => {
         const json = data => res.end(JSON.stringify(data))
@@ -61,6 +63,10 @@ function scenario(cases) {
             return done()
         }
         if (path === '/api/check' && row) {
+            if (has('unreadable')) {
+                line({step: 'check', state: 'fail', text: row.text})
+                return done({ok: false, ready: false})
+            }
             const ready = row.state === 'built' && !has('changed')
             const {name, region, server} = row
             if (has('changed')) line({step: 'block', state: 'fail', text: 'The address block changed.'})
@@ -115,7 +121,7 @@ export function mock() {
                 return res.end(data)
             } catch { res.statusCode = 404; return res.end('Page missing') }
         }
-        if (pathname === '/favicon.ico') { res.statusCode = 204; return res.end() }
+        if (pathname === '/favicon.ico' || pathname === '/icon.svg') { res.statusCode = 204; return res.end() }
         res.setHeader('Content-Type', 'application/json')
         if (pathname === '/healthz') return res.end('{"ok":true}')
         let body = ''

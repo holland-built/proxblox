@@ -45,7 +45,7 @@ async function work(action) {
     } catch (error) {
         problem.textContent = error.message
         focusAfter = problem
-        if (!state) main.replaceChildren(button('Try again', init))
+        if (!state || !main.childElementCount) main.replaceChildren(button('Try again', init))
     } finally {
         working = main.inert = false
         nav.inert = !state?.owner
@@ -169,7 +169,9 @@ async function visit(job, selected) {
             [r.server, r.ip, r.state, r.dns ? 'DNS available' : 'No DNS']))
         return
     }
+    main.replaceChildren()
     const {rows} = await lines('runs', {job})
+    rows.reverse() // The CLI lists the oldest run first.
     if (job === 'demo' && rows.length) {
         if (selected === 'list' || state.key !== 'ok') {
             screen('Other demos').append(button('New demo', newDemo, 'primary'))
@@ -237,8 +239,14 @@ async function review(action, fields) {
     const actions = element('div', '', 'actions')
     actions.append(button(action, async () => {
         screen('Working…')
-        const result = await lines(clearing ? 'clear' : 'start',
-            clearing ? {...fields, dry_run: false, confirm} : {...fields, confirm})
+        let result
+        try {
+            result = await lines(clearing ? 'clear' : 'start',
+                clearing ? {...fields, dry_run: false, confirm} : {...fields, confirm})
+        } catch (error) {
+            screen('Check what happened').append(button('Check past runs', () => visit(fields.job, 'list')))
+            throw error
+        }
         await visit(fields.job, result.run)
         if (clearing || fields.job !== 'demo') {
             const message = fields.forget ? 'Entry forgotten. You can clear the remaining items now.' :

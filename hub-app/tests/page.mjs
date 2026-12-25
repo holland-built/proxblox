@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {createRequire} from 'node:module'
-import {existsSync} from 'node:fs'
+import {existsSync, readdirSync} from 'node:fs'
 import {mkdir} from 'node:fs/promises'
 import {fileURLToPath} from 'node:url'
 import {mock} from './page_mock.mjs'
@@ -13,10 +13,13 @@ const out = fileURLToPath(new URL('out/', import.meta.url))
 await mkdir(out, {recursive: true})
 const server = mock()
 try {
-    for (const engine of [chromium, webkit]) {
+    for (const engine of [webkit, chromium]) {
         const options = {}
-        if (engine === webkit && !existsSync(webkit.executablePath()))
-            options.executablePath = process.env.WEBKIT_PATH || process.env.HOME + '/Library/Caches/ms-playwright/webkit-2370/pw_run.sh'
+        if (engine === webkit && !existsSync(webkit.executablePath())) {
+            const cache = process.env.HOME + '/Library/Caches/ms-playwright/'
+            const installed = readdirSync(cache).filter(name => name.startsWith('webkit-')).sort().at(-1)
+            options.executablePath = process.env.WEBKIT_PATH || cache + installed + '/pw_run.sh'
+        }
         const browser = await engine.launch(options)
         try {
             for (const width of [1440, 390, 320]) for (const keyboard of [false, true]) {
@@ -168,6 +171,14 @@ async function walk(page, keyboard) {
     assert.equal(await text('Ready to show.').count(), 0)
     await activate('Clear this demo')
     await see('Remove acme-bank')
+    await open('unreadable')
+    await see('Run record cannot be read.')
+    assert.equal(await text('Ready to show.').count(), 0)
+    await activate('Other demos')
+    await see('Your demos')
+    await open('clearing')
+    await see(/Clear stopped part way/)
+    assert.equal(await text('Ready to show.').count(), 0)
     await open('changed')
     await see(/address block changed/)
     assert.equal(await text('Ready to show.').count(), 0)
@@ -214,6 +225,8 @@ async function walk(page, keyboard) {
     await activate('Build demo')
     await see('new-call')
     await see('A live answer')
+    await activate('Demos')
+    await see('new-call')
     for (const mode of ['invalid', 'error', 'slow']) {
         await open('empty,' + mode)
         await type('Customer or call name', 'test-demo')
@@ -226,8 +239,11 @@ async function walk(page, keyboard) {
         await see('IP space for test-demo')
         assert.equal(calls.at(-1).path, '/api/plan')
         await activate('Build demo')
-        if (mode === 'error') await see(/connection stopped/)
-        else {
+        if (mode === 'error') {
+            await see(/connection stopped/)
+            await activate('Check past runs')
+            await see('New demo')
+        } else {
             await text('Making the first item…').waitFor()
             assert(await page.locator('main[inert]').count())
             await see('Ready to show.')
