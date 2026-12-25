@@ -198,8 +198,8 @@ async function newDemo() {
     if (state.key !== 'ok') return
     const {rows} = await lines('servers', {})
     for (const {server, state, dns} of rows) {
-        const offline = /offline|disconnected|down/i.test(state)
-        const reason = offline ? ' (offline)' : !dns ? ' (no DNS)' : ''
+        // Building refuses anything but an online server that runs DNS.
+        const reason = state !== 'online' ? ' (not online)' : !dns ? ' (no DNS)' : ''
         const option = new Option(server + reason, server)
         option.disabled = !!reason
         form.elements.server.add(option)
@@ -235,7 +235,8 @@ async function review(action, fields) {
     const title = document.title
     screen(clearing ? 'Review what will be removed' : 'Review the plan')
     const list = element('ul', '', 'items')
-    for (const row of rows) if (row.text) list.append(element('li', row.text))
+    // Without a server the last line is only advice for the command line.
+    for (const row of rows) if (row.text && !(row.step === 'prove' && row.state === 'skip')) list.append(element('li', row.text))
     const actions = element('div', '', 'actions')
     actions.append(button(action, async () => {
         screen('Working…')

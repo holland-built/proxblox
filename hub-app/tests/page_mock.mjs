@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto'
 const types = {'/': 'text/html', '/app.js': 'text/javascript', '/style.css': 'text/css', '/inter.woff2': 'font/woff2'}
 const names = ['www', 'mail', 'app', 'vpn', 'files'].map((name, i) => [name, '10.0.0.' + (10 + i)])
 const site = 'ipam/ip_space/00000000-0000-4000-8000-000000000001'
-const servers = ['Online', 'Offline', 'Online'].map((state, i) => ({
+const servers = ['online', 'error', 'online'].map((state, i) => ({
     server: 'demo-' + (250 + i), state, ip: '192.0.2.' + (i + 1), dns: i !== 2
 }))
 

@@ -53,6 +53,8 @@ elif path == "/v2/current_user":
     body = {"result": {"account_id": env("STUB_ACCOUNT", "acct-1")}}
     if env("STUB_SWAP_KEY"):
         open(env("NIOSX_SECRETS"), "w").write('infoblox_api_key = "SOMEONE-ELSES-KEY"\n')
+elif path == "/v2/current_user/accounts":
+    body = {"results": [{"id": "acct-0", "name": "Other"}, {"id": "acct-1", "name": "Sample account"}]}
 elif "detail_hosts" in path and env("STUB_HOSTS"):
     hosts = [h for h in json.loads(env("STUB_HOSTS")) if not terms or h["display_name"] == terms[0][2]]
     start = int(query.get("_offset", 0))

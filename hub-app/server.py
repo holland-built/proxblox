@@ -173,6 +173,14 @@ class Hub(ThreadingHTTPServer):
         except portal.Stop:
             return ""
 
+    def account_name(self, account, value):
+        """The name people know the account by, or nothing. Its id means nothing on the page."""
+        try:
+            rows = json.loads(portal.call("GET", "/v2/current_user/accounts", credential=value)[1])["results"]
+            return next((r["name"] for r in rows if r["id"] == account and isinstance(r["name"], str)), "")
+        except (ValueError, TypeError, KeyError):
+            return ""
+
     def state(self):
         key, account, help_text = "missing", "", HELP
         value = self.credential()
@@ -187,7 +195,7 @@ class Hub(ThreadingHTTPServer):
             except (ValueError, TypeError, KeyError):
                 account = ""
             if code == 200 and account:
-                key, help_text = "ok", ""
+                key, help_text, account = "ok", "", self.account_name(account, value)
             elif code in (401, 403):
                 key, help_text, account = "rejected", "The Portal rejected this key. " + HELP, ""
             else:

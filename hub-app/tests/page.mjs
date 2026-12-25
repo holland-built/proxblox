@@ -150,7 +150,7 @@ async function walk(page, keyboard) {
     assert.equal(await page.locator('main button:disabled').count(), 4)
     await activate('Servers')
     await see('Made-up data')
-    await see('Offline')
+    await see('error')
     await see('No DNS')
     await open('no-hosts')
     await activate('Servers')
