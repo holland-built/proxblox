@@ -201,7 +201,7 @@ class Hub(ThreadingHTTPServer):
             else:
                 key, help_text, account = "unreachable", "Cannot reach the Portal. Check your connection.", ""
         return dict(practice=self.practice, version=VERSION, owner=self.owner(), key=key, key_help=help_text,
-                    account=clean(account, (value,)), busy=self.busy.locked())
+                    account=account.replace(value, "[hidden]") if value else account, busy=self.busy.locked())
 
     def files(self):
         return sorted(p.name for p in self.changes.iterdir()

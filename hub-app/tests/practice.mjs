@@ -50,10 +50,16 @@ try {
     await press('See the plan')
     await see(/already in this account/)
     console.log('same name refused before anything was made')
+    await page.evaluate(() => {
+        window.said = []
+        const status = document.querySelector('[role=status]')
+        new MutationObserver(() => window.said.push(status.textContent)).observe(status, {childList: true})
+    })
     await fill('Customer or call name', 'other-bank')
     await press('See the plan')
     await page.locator('ul.items li').first().waitFor()
     assert.doesNotMatch(await page.locator('main').innerText(), /--/)
+    assert.doesNotMatch((await page.evaluate(() => window.said)).join(), /--/)
     await press('Cancel')
 
     await press('Copy a DNS zone')

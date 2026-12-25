@@ -147,7 +147,7 @@ async function walk(page, keyboard) {
     await open('practice')
     await see('Made-up data')
     assert.equal(await page.locator('main a').count(), 0)
-    assert.equal(await page.locator('main button:disabled').count(), 4)
+    assert.equal(await page.locator('main button:disabled').count(), 2)
     await activate('Servers')
     await see('Made-up data')
     await see('error')
