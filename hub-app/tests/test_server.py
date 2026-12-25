@@ -9,6 +9,7 @@ import server
 from harness import STUBS
 
 DEMO = dict(name="sample", region="Europe", server="")
+ONE = dict(job="one", kind="record", where="example.com", name="web", type="A", value="192.0.2.8", ticket="T-123")
 SAME = {"Sec-Fetch-Site": "same-origin", "Content-Type": "application/json"}
 
 
@@ -83,6 +84,14 @@ class Server(unittest.TestCase):
         self.assertEqual(self.request("files", {}), {"files": ["x.csv"]})
         self.request("plan", dict(job="bulk", file="link.csv"), 400)
 
+    def test_one_fields(self):
+        for bad in (dict(kind="zone"), dict(where="--json"), dict(name="bad/name"),
+                    dict(type="NS"), dict(value="bad\ntext"), dict(ticket=[]), dict(kind="reserve"),
+                    dict(kind="block", type="", where='bad"space'), dict(kind="reserve", type="", value="--json")):
+            with self.subTest(bad=bad):
+                self.request("plan", dict(ONE, **bad), 400)
+        self.request("clear", dict(job="one", run="../bad"), 400)
+
     def test_token(self):
         self.request("owner", dict(owner="alex"))
         def planned():
@@ -146,6 +155,26 @@ class Practice(unittest.TestCase):
     setUp = Server.setUp
     request = Server.request
 
+    def test_one_token(self):
+        self.request("owner", dict(owner="alex"))
+        for change in (dict(where="other.example.com"), dict(name="other"), dict(type="AAAA"),
+                       dict(value="192.0.2.9"), dict(ticket="T-456"), dict(ticket="")):
+            confirm = self.request("plan", ONE)["confirm"]
+            self.request("start", dict(ONE, confirm=confirm, **change), 409)
+        reserve = dict(job="one", kind="reserve", where="practice", value="192.0.2.9")
+        confirm = self.request("plan", reserve)["confirm"]
+        self.request("start", dict(reserve, kind="block", confirm=confirm), 409)
+        start = dict(ONE, confirm=self.request("plan", ONE)["confirm"])
+        run = self.request("start", start)["run"]
+        self.request("start", start, 409)
+        clear = dict(job="one", run=run)
+        for change in (dict(job="bulk"), dict(run="wrong")):
+            confirm = self.request("clear", clear)["confirm"]
+            self.request("clear", dict(clear, dry_run=False, confirm=confirm, **change), 409)
+        undo = dict(clear, dry_run=False, confirm=self.request("clear", clear)["confirm"])
+        self.assertTrue(self.request("clear", undo)["ok"])
+        self.request("clear", undo, 409)
+
     def test_practice(self):
         state = self.request("/api/state")
         self.assertEqual((state["practice"], state["key"]), (True, "ok"))
@@ -175,14 +204,24 @@ class Practice(unittest.TestCase):
                                    "block,practice,west,,198.51.100.0/24\n"
                                    "reserve,practice,desk,,192.0.2.6\n"))
         bulk = start(dict(job="bulk", file="items.csv"))
+        one = start(ONE)
+        self.assertTrue(self.request("history", {})["ok"])
+        runs = {r["job"]: r for r in self.lines[:-1]}
+        self.assertEqual(set(runs), {"demo", "zone", "bulk", "one"})
+        self.assertEqual(runs["one"]["run"], one)
+        self.assertTrue(runs["one"]["when"])
+        self.assertEqual(runs["one"]["what"], "A record web.example.com")
+        self.assertEqual(runs["one"]["made"], 1)
         self.assertFalse(self.request("clear", dict(job="zone", run=zone))["ok"])
-        for job, run in (("bulk", bulk), ("zone", zone), ("demo", demo)):
+        for job, run in (("one", one), ("bulk", bulk), ("zone", zone), ("demo", demo)):
             what = dict(job=job, run=run)
             preview = self.request("clear", what)
             self.assertTrue(preview["ok"], self.lines)
             self.assertTrue(self.request("clear", dict(what, dry_run=False, confirm=preview["confirm"]))["ok"])
             self.request("runs", dict(job=job))
             self.assertEqual(len(self.lines), 1)
+        self.assertTrue(self.request("history", {})["ok"])
+        self.assertEqual(len(self.lines), 1)
         self.assertFalse(Path(os.environ["STUB_LOG"]).exists(), "Practice used curl")
         self.assertEqual(list(self.root.iterdir()), [self.root / "practice"])
 

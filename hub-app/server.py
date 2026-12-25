@@ -10,7 +10,7 @@ ROOT = APP.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import portal
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
          "/style.css": ("web/style.css", "text/css"), "/icon.svg": ("icon.svg", "image/svg+xml"),
          "/inter.woff2": ("web/inter.woff2", "font/woff2")}
@@ -20,12 +20,12 @@ CSV = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,60}\.csv"
 ZONE = r"(?=.{1,253}$)[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?"
 VIEW = r"[A-Za-z0-9_.-]{1,64}"
 RUN = r"[a-z0-9-]{1,80}"
-VERB = {"demo": "build", "bulk": "apply", "zone": "copy"}
+VERB = {"demo": "build", "bulk": "apply", "zone": "copy", "one": "apply"}
 HELP = "Add your Infoblox Portal API key in Holland Hub under Proxblox, Portal key."
 UNEXPECTED = "Proxblox stopped unexpectedly. Check past runs before trying again."
 SECRET = re.compile(r"\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
-FIELDS = dict.fromkeys("step state text id run name region server ip".split(), str)
-FIELDS.update(done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list)
+FIELDS = dict.fromkeys("step state text id run name region server ip job when what".split(), str)
+FIELDS.update(done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int)
 MAX_CSV = 512 * 1024
 
 
@@ -83,7 +83,7 @@ def command(action, body, files):
     """Return the CLI arguments and whether this previews or executes a change."""
     job = body.get("job", "demo")
     if not isinstance(job, str) or job not in VERB:
-        raise ValueError("Pick a demo, a zone copy or a file.")
+        raise ValueError("Pick a demo, a zone copy, a file or one item.")
     ticket = field(body, "ticket", r"[A-Za-z0-9_-]{1,64}", True)
     if ticket and job == "demo":
         raise ValueError("A demo does not take a ticket number.")
@@ -106,6 +106,19 @@ def command(action, body, files):
                 value = field(body, k, VIEW if k.endswith("view") else ZONE, k.endswith("view"))
                 if value:
                     args.append("--" + k.replace("_", "-") + "=" + value)
+        elif job == "one":
+            kind = field(body, "kind", "record|block|reserve")
+            if kind == "record":
+                where = field(body, "where", r"(?!-)" + ZONE)
+                name = field(body, "name", r"@|(\*\.)?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
+                rtype = field(body, "type", "A|AAAA|CNAME|PTR|TXT|MX")
+                args.append("--type=" + rtype)
+            else:
+                where = field(body, "where", r'[^"\\\x00-\x1f]{1,253}')
+                name = field(body, "name", r"[^\x00-\x1f]{1,253}", True)
+                field(body, "type", "", True)
+            value = field(body, "value", r"[^\x00-\x1f]{1,512}" if kind == "record" else r"[0-9A-Fa-f.:/]{1,64}")
+            args += ["--kind=" + kind, "--where=" + where, "--name=" + name, "--value=" + value]
         else:
             name = field(body, "file", CSV)
             if name not in files:
@@ -124,6 +137,8 @@ def command(action, body, files):
             args.append("--dry-run")
     elif action == "runs":
         args = [job, "status"]
+    elif action == "history":
+        args = ["runs"]
     elif action == "servers":
         args = ["demo", "servers"]
     elif action == "check":
@@ -266,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(415, "Send JSON.")
         action = self.path.removeprefix("/api/")
         if not self.path.startswith("/api/") or action not in (
-                "owner", "files", "plan", "start", "runs", "clear", "check", "servers"):
+                "owner", "files", "plan", "start", "runs", "history", "clear", "check", "servers"):
             return self.error(404, "Not found.")
         try:
             size = int(self.headers.get("Content-Length", "0"))
