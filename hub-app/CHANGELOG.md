@@ -1,3 +1,8 @@
+# 1.2.1
+
+- The Proxblox name stays on one line, and the menu gets its own row on laptop screens.
+- The missing-key message says where to save your Portal key.
+
 # 1.2.0
 
 - Create a subnet or address block and undo it.

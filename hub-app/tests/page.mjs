@@ -54,6 +54,9 @@ async function walk(page, keyboard) {
         const problems = await page.evaluate(() => {
             const result = []
             if (document.documentElement.scrollWidth > innerWidth) result.push('Sideways scroll')
+            if (document.querySelector('header b').getClientRects().length > 1 || document.querySelector('header b').offsetHeight > 40) result.push('Name wraps')
+            const rows = new Set([...document.querySelectorAll('nav button')].map(node => node.offsetTop)).size
+            if (innerWidth >= 1280 && rows > 1) result.push('Menu wraps')
             for (const node of document.querySelectorAll('a,button,input,select,textarea')) {
                 if (node.closest('[hidden]')) continue
                 const {height, width} = node.getBoundingClientRect()
