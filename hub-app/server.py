@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""One local Hub app. The CLI owns the Portal operations and run records."""
+import hashlib, json, os, re, secrets, signal, stat, subprocess, sys, tempfile, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+APP = Path(__file__).resolve().parent
+ROOT = APP.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import portal
+
+VERSION = "1.0.0"
+FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
+         "/style.css": ("web/style.css", "text/css"), "/icon.svg": ("icon.svg", "image/svg+xml"),
+         "/inter.woff2": ("web/inter.woff2", "font/woff2")}
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; "
+       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+CSV = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,60}\.csv"
+ZONE = r"(?=.{1,253}$)[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?"
+VIEW = r"[A-Za-z0-9_.-]{1,64}"
+RUN = r"[a-z0-9-]{1,80}"
+VERB = {"demo": "build", "bulk": "apply", "zone": "copy"}
+HELP = "Add your Infoblox Portal API key in Holland Hub under Proxblox, Portal key."
+UNEXPECTED = "Proxblox stopped unexpectedly. Check past runs before trying again."
+SECRET = re.compile(r"\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
+FIELDS = dict.fromkeys("step state text id run name region server ip".split(), str)
+FIELDS.update(done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list)
+MAX_CSV = 512 * 1024
+
+
+def clean(value, hide):
+    if isinstance(value, str):
+        for secret in hide:
+            if secret:
+                value = value.replace(secret, "[hidden]")
+        return SECRET.sub("[hidden]", value)
+    if isinstance(value, list):
+        return [clean(v, hide) for v in value]
+    if isinstance(value, dict):
+        return {k: clean(v, hide) for k, v in value.items()}
+    return value
+
+
+def plain(line, hide=()):
+    """Only the shapes shown on the page. The CLI's plan check stays here."""
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    item = {k: v for k, v in data.items() if k in FIELDS}
+    if not item or any(type(v) is not FIELDS[k] for k, v in item.items()):
+        return None
+    if "demo" in item:
+        demo = item["demo"]
+        strings = "name region space block zone server ip".split()
+        if (set(demo) != set(strings + ["made", "names", "links"])
+                or not all(isinstance(demo[k], str) for k in strings) or type(demo["made"]) is not int
+                or not isinstance(demo["names"], list) or not isinstance(demo["links"], dict)
+                or any(not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(s, str) for s in pair)
+                       for pair in demo["names"])
+                or any(not re.fullmatch(r"site|block|zone|record[0-9]+", k) or not isinstance(v, str)
+                       for k, v in demo["links"].items())):
+            return None
+    if any(not isinstance(o, dict) or set(o) != {"text", "mark"} or not all(isinstance(s, str) for s in o.values())
+           for o in item.get("unconfirmed", [])):
+        return None
+    if item.get("text", "").startswith("Stopped by an unexpected error"):
+        item["text"] = UNEXPECTED
+    return clean(item, hide)
+
+
+def field(body, key, pattern, optional=False):
+    value = body.get(key, "" if optional else None)
+    if isinstance(value, str) and (re.fullmatch(pattern, value) or optional and not value):
+        return value
+    raise ValueError("Check the %s and try again." % key.replace("_", " "))
+
+
+def command(action, body, files):
+    """Return the CLI arguments and whether this previews or executes a change."""
+    job = body.get("job", "demo")
+    if not isinstance(job, str) or job not in VERB:
+        raise ValueError("Pick a demo, a zone copy or a file.")
+    ticket = field(body, "ticket", r"[A-Za-z0-9_-]{1,64}", True)
+    if ticket and job == "demo":
+        raise ValueError("A demo does not take a ticket number.")
+    args, preview, write = [], False, False
+    if action in ("plan", "start"):
+        preview, write = action == "plan", action == "start"
+        args = [job, "plan" if preview else VERB[job]]
+        if job == "demo":
+            name = field(body, "name", r"[a-z0-9][a-z0-9-]{0,28}[a-z0-9]")
+            region = field(body, "region", "Americas|Europe|Asia Pacific")
+            vmid = field(body, "vmid", r"[1-9][0-9]{2,8}", True)
+            server = field(body, "server", r"[A-Za-z0-9-]{1,63}", True)
+            if vmid and server:
+                raise ValueError("Pick one server.")
+            args += ["--name", name, "--region", region, "--look" if preview else "--no-prove"]
+            if server or vmid:
+                args += ["--server=" + server if server else "--vmid=" + vmid]
+        elif job == "zone":
+            for k in ("zone", "view", "to_zone", "to_view"):
+                value = field(body, k, VIEW if k.endswith("view") else ZONE, k.endswith("view"))
+                if value:
+                    args.append("--" + k.replace("_", "-") + "=" + value)
+        else:
+            name = field(body, "file", CSV)
+            if name not in files:
+                raise ValueError("Choose an uploaded CSV file.")
+            args.append("--file=" + name)
+    elif action == "clear":
+        dry = body.get("dry_run", True)
+        if type(dry) is not bool:
+            raise ValueError("Preview the clear first.")
+        preview, write = dry, not dry
+        args = [job, "clear", "--run=" + field(body, "run", RUN)]
+        forget = field(body, "forget", r"[a-z0-9-]{1,100}", True)
+        if forget:
+            args.append("--forget=" + forget)
+        if dry:
+            args.append("--dry-run")
+    elif action == "runs":
+        args = [job, "status"]
+    elif action == "servers":
+        args = ["demo", "servers"]
+    elif action == "check":
+        if type(body.get("ask", False)) is not bool:
+            raise ValueError("Choose whether to ask the server.")
+        args = ["demo", "check", "--run=" + field(body, "run", RUN)]
+        if body.get("ask"):
+            args.append("--ask")
+    if write and ticket:
+        args.append("--ticket=" + ticket)
+    return args + ["--json"], preview, write
+
+
+def save(path, text):
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
+        tmp.write(text)
+    os.replace(tmp.name, path)
+
+
+class Hub(ThreadingHTTPServer):
+    def __init__(self, address, data, key):
+        self.practice = os.getenv("HUB_DEMO") == "1"
+        root = data / "practice" if self.practice else data
+        self.changes = root / "changes"
+        self.changes.mkdir(parents=True, exist_ok=True)
+        self.config = root / "config.env"
+        self.key = root / "portal-key" if self.practice else key
+        self.busy, self.held, self.process = threading.Lock(), None, None
+        self.env = dict(os.environ, NIOSX_CONFIG=str(self.config), NIOSX_KEY_FILE=str(self.key),
+                        NIOSX_RUNS_DIR=str(root / "runs"), NIOSX_CHANGES_DIR=str(self.changes),
+                        NIOSX_HOSTS_JSON=str(root / "hosts.json"))
+        if self.practice:
+            self.env["PYTHONPATH"] = str(APP)
+        save(root / "version", VERSION + "\n")
+        super().__init__(address, Handler)
+
+    def owner(self):
+        if self.config.is_file():
+            return self.config.read_text().strip().partition("=")[2]
+        return ""
+
+    def credential(self):
+        if self.practice:
+            return ""
+        try:
+            return portal.read_key(self.key)
+        except portal.Stop:
+            return ""
+
+    def account_name(self, account, value):
+        """The name people know the account by, or nothing. Its id means nothing on the page."""
+        try:
+            rows = json.loads(portal.call("GET", "/v2/current_user/accounts", credential=value)[1])["results"]
+            return next((r["name"] for r in rows if r["id"] == account and isinstance(r["name"], str)), "")
+        except (ValueError, TypeError, KeyError):
+            return ""
+
+    def state(self):
+        key, account, help_text = "missing", "", HELP
+        value = self.credential()
+        if self.practice:
+            key, account, help_text = "ok", "Practice", ""
+        elif value:
+            code, response = portal.call("GET", "/v2/current_user", credential=value)
+            try:
+                account = json.loads(response)["result"]["account_id"]
+                if not isinstance(account, str):
+                    account = ""
+            except (ValueError, TypeError, KeyError):
+                account = ""
+            if code == 200 and account:
+                key, help_text, account = "ok", "", self.account_name(account, value)
+            elif code in (401, 403):
+                key, help_text, account = "rejected", "The Portal rejected this key. " + HELP, ""
+            else:
+                key, help_text, account = "unreachable", "Cannot reach the Portal. Check your connection.", ""
+        return dict(practice=self.practice, version=VERSION, owner=self.owner(), key=key, key_help=help_text,
+                    account=clean(account, (value,)), busy=self.busy.locked())
+
+    def files(self):
+        return sorted(p.name for p in self.changes.iterdir()
+                      if re.fullmatch(CSV, p.name) and stat.S_ISREG(p.lstat().st_mode))
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def headers_for(self, status, kind):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+
+    def reply(self, status, body, kind="application/json"):
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+        self.headers_for(status, kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def error(self, status, message):
+        self.reply(status, {"error": message})
+
+    def do_GET(self):
+        path = self.path.partition("?")[0]
+        if path == "/healthz":
+            return self.reply(200, {"ok": True})
+        if path == "/api/state":
+            return self.reply(200, self.server.state())
+        if path in FILES:
+            name, kind = FILES[path]
+            try:
+                return self.reply(200, (APP / name).read_bytes(), kind)
+            except FileNotFoundError:
+                pass
+        self.error(404, "Not found.")
+
+    do_HEAD = do_GET
+
+    def same_origin(self):
+        origins = self.headers.get_all("Origin", [])
+        if not origins:
+            return self.headers.get_all("Sec-Fetch-Site", []) == ["same-origin"]
+        try:
+            origin = urlsplit(origins[0])
+            return (len(origins) == 1 and origin.scheme in ("http", "https") and origin.hostname
+                    and not (origin.username or origin.path or origin.query or origin.fragment)
+                    and self.headers.get_all("Host", []) == [origin.netloc])
+        except ValueError:
+            return False
+
+    def do_POST(self):
+        if not self.same_origin():
+            return self.error(403, "Use this page in the Hub.")
+        if self.headers.get_content_type() != "application/json":
+            return self.error(415, "Send JSON.")
+        action = self.path.removeprefix("/api/")
+        if not self.path.startswith("/api/") or action not in (
+                "owner", "files", "plan", "start", "runs", "clear", "check", "servers"):
+            return self.error(404, "Not found.")
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if size < 0 or size > (6 * MAX_CSV + 4096 if action == "files" else 4096):
+                return self.error(413, "The request is too large.")
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            return self.error(400, "The request was not understood.")
+        hub = self.server
+        if not hub.busy.acquire(False):
+            return self.error(409, "A job is still running. Wait for it to finish.")
+        try:
+            held, hub.held = hub.held, None
+            if action == "owner":
+                owner = field(body, "owner", r"[A-Za-z0-9-]{2,20}")
+                test = subprocess.run(["bash", "-c", '. scripts/lib.sh; niosx_check_owner "$1"', "_", owner],
+                                      cwd=ROOT, capture_output=True)
+                if test.returncode:
+                    return self.error(400, "Use your own initials or login, starting and ending with a letter or digit.")
+                save(hub.config, "OWNER=" + owner + "\n")
+                return self.reply(200, dict(owner=owner))
+            if action == "files":
+                if body:
+                    name = field(body, "name", CSV)
+                    if not isinstance(body.get("text"), str):
+                        return self.error(400, "Choose a CSV file.")
+                    if len(body["text"].encode()) > MAX_CSV:
+                        return self.error(413, "Choose a CSV file no larger than 512 KB.")
+                    save(hub.changes / name, body["text"])
+                return self.reply(200, dict(files=hub.files()))
+            if action == "runs" and body.get("job") == "bulk" and body.get("files") is True:
+                self.begin()
+                for name in hub.files():
+                    self.send_line({"file": name})
+                return self.send_line(dict(done=True, ok=True))
+            args, preview, write = command(action, body, hub.files())
+            key = hub.credential()
+            if (preview or write) and not key and not hub.practice:
+                return self.error(400, HELP)
+            digest = hashlib.sha256(key.encode()).hexdigest()
+            fields = {k: v for k, v in body.items() if k != "confirm" and (action != "clear" or k != "dry_run")}
+            binding = ("clear" if action == "clear" else "start", hub.owner(), digest,
+                       json.dumps(fields, sort_keys=True))
+            check = ""
+            if write:
+                token = body.get("confirm")
+                if not (held and isinstance(token, str) and token.isascii() and secrets.compare_digest(token, held[0])
+                        and binding == held[1] and time.monotonic() < held[2]):
+                    return self.error(409, "Preview the clear again." if action == "clear" else "Plan it again first.")
+                check = held[3]
+                if check:
+                    args.append("--check=" + check)
+            self.stream(args, binding if preview else None, (key, check), digest)
+        except ValueError as e:
+            self.error(400, str(e))
+        except OSError:
+            self.error(500, "Could not use the app's data folder.")
+        finally:
+            hub.busy.release()
+
+    def begin(self):
+        self.headers_for(200, "application/x-ndjson")
+        self.end_headers()
+        self.connected = True
+
+    def send_line(self, item):
+        if self.connected:
+            try:
+                self.wfile.write((json.dumps(item) + "\n").encode())
+                self.wfile.flush()
+            except OSError:
+                self.connected = False    # keep draining the job even if the page closed
+
+    def stream(self, args, preview, hide, digest):
+        hub = self.server
+        self.begin()
+        last, dropped, check = None, False, ""
+        try:
+            with subprocess.Popen(["./niosx", *args], cwd=ROOT, env=dict(hub.env, NIOSX_KEY_HASH=digest),
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  start_new_session=True, text=True) as process:
+                hub.process = process
+                for line in process.stdout:
+                    item = plain(line, hide)
+                    if not item or last is not None:
+                        dropped = True
+                    elif item.get("done") is True:
+                        last = item
+                        if args[1] == "plan" and args[0] != "demo":
+                            check = field(json.loads(line), "check", r"[0-9a-f]{16}") if item.get("ok") else ""
+                    else:
+                        self.send_line(item)
+            if not last or dropped:
+                last = dict(done=True, ok=False, text=UNEXPECTED)
+            elif process.returncode or last.get("ok") is not True:
+                last["ok"] = False
+            elif preview:
+                token = secrets.token_urlsafe(18)
+                hub.held = token, preview, time.monotonic() + 300, check
+                last["confirm"] = token
+        except (OSError, ValueError):
+            last = dict(done=True, ok=False, text=UNEXPECTED)
+        finally:
+            hub.process = None
+        self.send_line(last)
+
+
+def serve(address=("0.0.0.0", 8080), data=Path("/data"), key=Path("/run/secrets/portal-key")):
+    return Hub(address, data, key)
+
+
+if __name__ == "__main__":
+    http = serve()
+
+    def stop(*_):
+        process = http.process
+        if process and process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    http.serve_forever()

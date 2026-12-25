@@ -1,0 +1,191 @@
+"""Exercise the real HTTP handler and CLI, only the Portal is a stub."""
+import http.client, json, os, sys, tempfile, threading, time, unittest
+from pathlib import Path
+from unittest.mock import patch
+
+APP = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(APP), str(APP.parent / "tests")]
+import server
+from harness import STUBS
+
+DEMO = dict(name="sample", region="Europe", server="")
+SAME = {"Sec-Fetch-Site": "same-origin", "Content-Type": "application/json"}
+
+
+class Server(unittest.TestCase):
+    practice = False
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        env = patch.dict(os.environ, STUB_PORTAL="1", HUB_DEMO="1" if self.practice else "0", STUB_LOG=str(folder / "stub.log"),
+                         PATH=STUBS + os.pathsep + os.environ["PATH"])
+        env.start()
+        self.addCleanup(env.stop)
+        self.root = folder / "data"
+        self.key = folder / "mounted"
+        self.key.write_text("fictional")
+        self.http = server.serve(("127.0.0.1", 0), self.root, self.key)
+        threading.Thread(target=self.http.serve_forever, args=(.02,), daemon=True).start()
+        self.addCleanup(self.http.server_close)
+        self.addCleanup(self.http.shutdown)
+
+    def request(self, path, body=None, status=200, headers=SAME):
+        client = http.client.HTTPConnection(*self.http.server_address, timeout=30)
+        if body is None:
+            client.request("GET", path)
+        else:
+            client.request("POST", "/api/" + path, json.dumps(body), headers)
+        response = client.getresponse()
+        data = response.read()
+        client.close()
+        self.assertEqual(response.status, status, data)
+        self.assertIn("default-src 'none'", response.getheader("Content-Security-Policy"))
+        lines = [json.loads(line) for line in data.splitlines()]
+        self.lines = lines
+        if status >= 400:
+            self.assertTrue(lines[-1]["error"])
+        return lines[-1]
+
+    def test_origin_and_owner(self):
+        for headers in ({}, {"Sec-Fetch-Site": "cross-site"}, {"Origin": "https://elsewhere.invalid"},
+                        dict(SAME, Origin="null"), dict(SAME, Origin="https://elsewhere.invalid")):
+            self.request("owner", {"owner": "alex"}, 403, headers)
+        self.request("owner", {}, 415, {"Sec-Fetch-Site": "same-origin"})
+        for name in ("Se", "tests", "-bad", "admin", "x", "a" * 21, "x\nrm", "a;b", {}):
+            self.request("owner", {"owner": name}, 400)
+        origin = "http://%s:%d" % self.http.server_address
+        self.request("owner", {"owner": "alex"}, headers={"Origin": origin, "Content-Type": "application/json"})
+        self.assertEqual(self.request("/api/state")["owner"], "alex")
+        self.request("/../server.py", status=404)
+
+    def test_state(self):
+        self.assertEqual(self.request("/api/state")["account"], "Sample account")
+        with patch.dict(os.environ, STUB_ACCOUNT="acct-9"):    # a long id is never shown in place of a name
+            state = self.request("/api/state")
+            self.assertEqual((state["key"], state["account"]), ("ok", ""))
+        for code, want in (("401", "rejected"), ("500", "unreachable")):
+            with patch.dict(os.environ, STUB_HTTP=code):
+                self.assertEqual(self.request("/api/state")["key"], want)
+        self.key.write_text("")
+        self.assertTrue(self.request("/healthz")["ok"])
+        state = self.request("/api/state")
+        self.assertEqual(state["key"], "missing")
+        self.assertIn("Portal", state["key_help"])
+
+    def test_files(self):
+        for name in ("../x.csv", ".env", "bad.sh", "/a.csv"):
+            self.request("files", dict(name=name, text="a"), 400)
+        self.request("files", dict(name="x.csv", text="a" * 524289), 413)
+        self.request("files", dict(name="x.csv", text="a" * 524288))
+        (self.root / "changes" / "link.csv").symlink_to(self.key)
+        self.assertEqual(self.request("files", {}), {"files": ["x.csv"]})
+        self.request("plan", dict(job="bulk", file="link.csv"), 400)
+
+    def test_token(self):
+        self.request("owner", dict(owner="alex"))
+        def planned():
+            return dict(DEMO, confirm=self.request("plan", DEMO)["confirm"])
+        start = planned()
+        self.request("start", dict(start, region="Americas"), 409)
+        self.request("start", start, 409)
+        start = planned()
+        self.key.write_text("different")
+        self.request("start", start, 409)
+        start = planned()
+        self.request("owner", dict(owner="bob"))
+        self.request("start", start, 409)
+        with self.http.busy:
+            self.request("plan", DEMO, 409)
+        start = planned()
+        run = self.request("start", start)["run"]
+        self.request("start", start, 409)
+        self.assertTrue(self.request("check", dict(run=run))["ready"])
+        clear = dict(run=run, dry_run=False, confirm=self.request("clear", dict(run=run))["confirm"])
+        self.request("clear", dict(clear, forget=run + "-2"), 409)
+        clear.update(confirm=self.request("clear", dict(run=run))["confirm"])
+        self.assertTrue(self.request("clear", clear)["ok"])
+
+    def test_stop_during_create(self):
+        self.request("owner", dict(owner="alex"))
+        start = dict(DEMO, confirm=self.request("plan", DEMO)["confirm"])
+        self.http.env["STUB_SLOW_POST"] = "1"
+        thread = threading.Thread(target=self.request, args=("start", start))
+        thread.start()
+        try:
+            for _ in range(300):
+                records = list((self.root / "runs").glob("*.json"))
+                if records and json.loads(records[0].read_text())["made"]:
+                    break
+                time.sleep(.01)
+            else:
+                self.fail("First create did not start")
+            self.http.process.terminate()
+        finally:
+            thread.join(10)
+        run = json.loads(records[0].read_text())
+        self.assertEqual(len(run["made"]), 1)
+        self.assertTrue(run["made"][0]["id"])
+        self.assertTrue(self.request("clear", dict(run=run["run"]))["ok"])
+
+    def test_lines(self):
+        long = "long-name" * 8
+        line = json.dumps(dict(text="Authorization: abc, token xyz", server=long, ip="fictional", dns=True))
+        got = server.plain(line, ("fictional",))
+        self.assertEqual(got["server"], long)
+        for word in ("abc", "xyz", "fictional"):
+            self.assertNotIn(word, str(got))
+        for bad in (dict(dns=1), dict(ready="yes"), dict(demo={"names": [42]}),
+                    dict(unconfirmed=[{"mark": "x", "text": []}])):
+            self.assertIsNone(server.plain(json.dumps(bad)))
+
+
+class Practice(unittest.TestCase):
+    practice = True
+    setUp = Server.setUp
+    request = Server.request
+
+    def test_practice(self):
+        state = self.request("/api/state")
+        self.assertEqual((state["practice"], state["key"]), (True, "ok"))
+        self.assertFalse((self.root / "config.env").exists())
+        self.request("owner", dict(owner="alex"))
+        self.assertTrue(self.request("servers", {})["ok"])
+        servers = self.lines[:-1]
+        self.assertEqual(len(servers), 3)
+        self.assertTrue(all(h["server"].startswith("alex-") for h in servers))
+        self.assertTrue(any(h["state"] == "offline" for h in servers))
+        self.assertTrue(any(not h["dns"] for h in servers))
+        live = next(h for h in servers if h["dns"] and h["state"] == "online")
+        def start(fields):
+            plan = self.request("plan", fields)
+            self.assertTrue(plan["ok"], self.lines)
+            self.assertNotIn("check", plan)
+            last = self.request("start", dict(fields, confirm=plan["confirm"]))
+            self.assertTrue(last["ok"], self.lines)
+            return last["run"]
+        demo = start(dict(DEMO, server=live["server"]))
+        self.assertTrue(self.request("check", dict(run=demo, ask=True))["ready"], self.lines)
+        self.assertIn("answered", self.lines[-2]["text"])
+        self.assertFalse(self.request("plan", DEMO)["ok"])
+        zone = start(dict(job="zone", zone="sample.lab.example.com", to_zone="copy.example.com"))
+        self.request("files", dict(name="items.csv", text="kind,where,name,type,value\n"
+                                   "record,copy.example.com,extra,A,192.0.2.8\n"
+                                   "block,practice,west,,198.51.100.0/24\n"
+                                   "reserve,practice,desk,,192.0.2.6\n"))
+        bulk = start(dict(job="bulk", file="items.csv"))
+        self.assertFalse(self.request("clear", dict(job="zone", run=zone))["ok"])
+        for job, run in (("bulk", bulk), ("zone", zone), ("demo", demo)):
+            what = dict(job=job, run=run)
+            preview = self.request("clear", what)
+            self.assertTrue(preview["ok"], self.lines)
+            self.assertTrue(self.request("clear", dict(what, dry_run=False, confirm=preview["confirm"]))["ok"])
+            self.request("runs", dict(job=job))
+            self.assertEqual(len(self.lines), 1)
+        self.assertFalse(Path(os.environ["STUB_LOG"]).exists(), "Practice used curl")
+        self.assertEqual(list(self.root.iterdir()), [self.root / "practice"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

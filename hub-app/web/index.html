@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Proxblox</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <b>Proxblox</b>
+    <nav aria-label="Tools" inert>
+      <button data-job="demo">Demos</button>
+      <button data-job="zone">Copy a DNS zone</button>
+      <button data-job="bulk">Add many</button>
+      <button data-job="servers">Servers</button>
+    </nav>
+    <strong id="practice" hidden>Made-up data</strong>
+    <span id="account" class="soft"></span>
+  </header>
+  <div id="notice" class="bad"></div>
+  <div role="status">Loading…</div>
+  <div role="alert" class="bad" tabindex="-1"></div>
+  <main id="main" tabindex="-1"></main>
+  <template id="owner">
+    <p>Use your name or initials to identify your demos. Use 2 to 20 letters, digits or hyphens.</p>
+    <form>
+      <label>Name or initials<input name="owner" minlength="2" maxlength="20" required autocomplete="nickname"></label>
+      <button class="primary">Save name</button>
+    </form>
+  </template>
+  <template id="demo">
+    <form>
+      <label>Customer or call name<input name="name" required minlength="2" maxlength="30" placeholder="acme-bank" aria-describedby="hint"></label>
+      <p class="soft" id="hint">Use 2 to 30 lowercase letters, digits or hyphens.</p>
+      <label>Region<select name="region"><option>Americas</option><option>Europe</option><option>Asia Pacific</option></select></label>
+      <label>Lab server<select name="server"><option value="">None</option></select></label>
+      <button class="primary">See the plan</button>
+    </form>
+  </template>
+  <template id="zone">
+    <p>The original zone stays where it is.</p>
+    <form>
+      <label>Zone to copy<input name="zone" required placeholder="example.com"></label>
+      <label>View<input name="view" value="default"></label>
+      <label>New zone name<input name="to_zone" required placeholder="lab.example.com"></label>
+      <label>New view (optional)<input name="to_view" placeholder="Same view"></label>
+      <label>Ticket number (optional)<input name="ticket" maxlength="64"></label>
+      <button class="primary">See the plan</button>
+    </form>
+  </template>
+  <template id="bulk">
+    <p>Start your CSV file with these five columns in order.</p>
+    <p><code>kind,where,name,type,value</code></p>
+    <form>
+      <label>CSV file (up to 512 KB)<input name="upload" type="file" accept=".csv"></label>
+      <label>Or use a saved file<select name="file"><option value="">Choose a file</option></select></label>
+      <label>Ticket number (optional)<input name="ticket" maxlength="64"></label>
+      <button class="primary">See the plan</button>
+    </form>
+  </template>
+</body>
+</html>

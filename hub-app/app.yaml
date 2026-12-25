@@ -1,0 +1,21 @@
+schema: 1
+id: proxblox
+title: Proxblox
+purpose: Build, show and clear a demo, copy DNS zones or add records in bulk
+version: 1.0.0
+upgrades_from: 1.0.0
+port: 8080
+health: /healthz
+memory_mb: 512
+storage:
+  - name: data
+    path: /data
+keys:
+  - id: portal-key
+    label: Infoblox Portal key
+    path: /run/secrets/portal-key
+    needed_for: Live data
+outbound:
+  - csp.infoblox.com:443
+  - "selected NIOS-X server:53/udp"
+demo: true

@@ -4,7 +4,7 @@ clear by recorded id, status, and the final JSON line.
 Each object goes into the run record before its create is sent, under a tag only that object carries, and
 its id is filled in when the Portal answers. Clear deletes by recorded id, newest first.
 """
-import argparse, fcntl, functools, json, os, re, subprocess, sys, tempfile
+import argparse, fcntl, functools, hashlib, json, os, re, signal, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV = os.environ.get
@@ -56,11 +56,18 @@ def lock():
 
 
 def save(run):
+    # A Hub stop can wait for this one create. Keep its answer before exiting so clear has the id.
+    building = ENV("NIOSX_KEY_HASH") and run["status"] == "building"
+    pending = building and run["made"] and not run["made"][-1]["id"]
+    if pending:
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     try:
         fd, tmp = tempfile.mkstemp(dir=RUNS)             # its own temp file, private to this user
         with os.fdopen(fd, "w") as f:
             json.dump(run, f, indent=2)
         os.replace(tmp, os.path.join(RUNS, run["run"] + ".json"))
+        if building and not pending:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
     except OSError as e:
         raise Stop("Could not write the run record (%s), so nothing more was made." % e.strerror)
 
@@ -78,19 +85,35 @@ def load(run_id, cmd="demo"):
 # ---- the Portal ----
 @functools.lru_cache(None)      # read once: the account check and every later call use this same key
 def key():
+    k = read_key(ENV("NIOSX_KEY_FILE"))
+    expected = ENV("NIOSX_KEY_HASH")
+    if expected and hashlib.sha256(k.encode()).hexdigest() != expected:
+        raise Stop("The Portal key changed. Plan again.")
+    return k
+
+
+def read_key(mounted):
     try:
-        with open(ENV("NIOSX_SECRETS") or os.path.join(HERE, "terraform", "secrets.auto.tfvars")) as f:
-            found = re.findall(r'^\s*infoblox_api_key\s*=\s*"(.*)"\s*$', f.read(), re.M)
-    except OSError:
-        found = []
-    k = found[-1] if found else ""
+        if mounted:
+            with open(mounted) as f:
+                k = f.read().rstrip("\n")
+        else:
+            with open(ENV("NIOSX_SECRETS") or os.path.join(HERE, "terraform", "secrets.auto.tfvars")) as f:
+                found = re.findall(r'^\s*infoblox_api_key\s*=\s*"(.*)"\s*$', f.read(), re.M)
+            k = found[-1] if found else ""
+    except (OSError, UnicodeError):
+        k = ""
     if not k or k == "REPLACE_WITH_CSP_API_KEY" or k.endswith(".ibjt") or re.search(r'["\\\x00-\x1f]', k):
         raise Stop("No usable Portal API key. " + NEW_KEY)
     return k
 
 
-def call(method, path, body=None, **query):
+def call(method, path, body=None, *, credential=None, **query):
     """One Portal call: the code and the text of the answer. The key goes in on stdin, never on the command line."""
+    if ENV("HUB_DEMO") == "1":
+        import practice
+        code, data = practice.request(method, path, body, query)
+        return code, json.dumps(data)
     cmd = ["curl", "-q", "-s", "-K", "-", "--connect-timeout", "5", "--max-time", "30", "-w", "\n%{http_code}"]
     if method != "GET":
         cmd += ["-X", method]
@@ -98,7 +121,7 @@ def call(method, path, body=None, **query):
         cmd += ["-G", "--data-urlencode", "%s=%s" % (name, value)]
     if body is not None:
         cmd += ["-H", "Content-Type: application/json", "-d", json.dumps(body)]
-    out = subprocess.run(cmd + [CSP + path], input='header = "Authorization: Token %s"\n' % key(),
+    out = subprocess.run(cmd + [CSP + path], input='header = "Authorization: Token %s"\n' % (credential or key()),
                          capture_output=True, text=True).stdout
     text, _, code = out.rpartition("\n")
     return int(code) if code.isdigit() else 0, text
@@ -335,5 +358,5 @@ def finish(parse, commands, writes, busy):
         code = 2 if isinstance(e, Usage) else 1
         FINAL.clear()
     if JSON_OUT:
-        print(json.dumps(dict({"done": True, "ok": ok, "run": run}, **(FINAL if ok else {}))))
+        print(json.dumps(dict({"done": True, "ok": ok, "run": run}, **(FINAL if ok or "ready" in FINAL else {}))))
     sys.exit(0 if ok else code)

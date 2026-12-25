@@ -74,6 +74,13 @@ HARD-WON FACTS. Do not relearn these (all verified against the live API)
 - The prompts sit behind `[ -t 0 ]`, so a plain subprocess never reaches them.
   tests/harness.py drives a real pty. Do not "simplify" that away.
 
+HUB APP (hub-app/)
+- The page and its server for Holland Hub. It runs ./niosx, so the CLI stays the one place that
+  talks to the Portal. Release: bump app.yaml, VERSION in server.py and CHANGELOG.md, commit,
+  then hub-app/tests/smoke.sh. Browser checks: tests/page.mjs (mock) and tests/practice.mjs.
+- Not proven: a DNS answer from a running server in live mode, and an install through the Hub.
+- The DNS zone and names steps have no direct Portal link. The page says where to click.
+
 CONVENTIONS
 - The repo is PUBLIC. No real IPs, MACs, tokens or pool ids in committed files.
   config.env, terraform/secrets.auto.tfvars and terraform/niosx_hosts.json are

@@ -1,0 +1,14 @@
+**
+!niosx
+!scripts/lib.sh
+!scripts/demo-niosx.py
+!scripts/change-niosx.py
+!scripts/demo-template.json
+!scripts/portal.py
+!hub-app/server.py
+!hub-app/practice.py
+!hub-app/icon.svg
+!hub-app/web/index.html
+!hub-app/web/app.js
+!hub-app/web/style.css
+!hub-app/web/inter.woff2
