@@ -140,12 +140,19 @@ elif method == "POST":
             st["live"]["dns/record/guest"] = {"zone": oid, "type": "NS", "name_in_zone": "",
                                               "absolute_name_spec": made["fqdn"] + ".",
                                               "rdata": {"dname": "ns.elsewhere.example.net."}}
+    if kind == "ipam/subnet" and not (hit and how == "vanish"):
+        import ipaddress     # the real Portal adds its own first and last address to a new subnet
+        net = ipaddress.ip_network("%s/%s" % (made["address"], made["cidr"]), strict=False)
+        for at, use in ((net.network_address, "IPAM NETWORK"), (net.broadcast_address, "IPAM BROADCAST")):
+            st["own"]["ipam/address/edge-%d-%s" % (st["n"], use.split()[1].lower())] = {
+                "parent": oid, "address": str(at), "space": made.get("space"), "usage": [use], "names": [],
+                "comment": ""}
     code, body = 201, {"result": {"id": oid}}
     if hit and how not in ("vanish", "alter", "squat"):
         code, body = (0, {}) if how == "lost" else (201, {})
 elif method == "DELETE":
     code = 204 if st["live"].pop(kind, None) is not None else 404
-    st["own"] = {i: o for i, o in st["own"].items() if o["zone"] != kind}
+    st["own"] = {i: o for i, o in st["own"].items() if o.get("zone", o.get("parent")) != kind}
 with open(store, "w") as f:
     json.dump(st, f)
 print(code)

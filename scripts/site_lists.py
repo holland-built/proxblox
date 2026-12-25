@@ -116,14 +116,16 @@ def apply(m, c):
     items = [dict(item=d, description=mark) for d in add]
     try:
         if oid:
-            code, _ = m.portal("PATCH", URL + "/" + oid + "/items", {"inserted_items_described": items})
+            code, data = m.portal("PATCH", URL + "/" + oid + "/items", {"inserted_items_described": items})
         else:
             code, data = m.portal("POST", URL, dict(name=name, type="custom_list", description=mark,
                                                     items_described=items))
-            oid = str((data.get("results") or {}).get("id", ""))
+            oid = str(((data or {}).get("results") or {}).get("id", ""))
         if 400 <= code < 500:
             run["made"].clear()
-            raise m.Stop("The Portal refused the list change (%d)." % code)
+            errors = (data or {}).get("error") if isinstance(data, dict) else None
+            why = next((e.get("message") for e in errors or [] if isinstance(e, dict)), "") or ""
+            raise m.Stop("The Portal refused the list change (%d%s)." % (code, ": " + str(why)[:200] if why else ""))
         if code not in (200, 201, 204) or not re.fullmatch("[1-9][0-9]*", oid):
             raise m.Stop("No clear answer from the Portal. Clear will check the list.")
         entry["id"] = oid

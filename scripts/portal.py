@@ -222,7 +222,14 @@ def strangers(obj, oid, ours, found):
                                     _filter='fqdn~"%s" and view=="%s"' % (name, found["view"]))
                    if z.get("fqdn", "").rstrip(".").endswith("." + name)]
 
+    edges = {}
+    if obj["kind"] == "ipam/subnet":   # the Portal adds a placeholder for a subnet's first and last address
+        net = ipaddress.ip_network((found["address"], int(found["cidr"])))
+        edges = {str(net.network_address): ["IPAM NETWORK"], str(net.broadcast_address): ["IPAM BROADCAST"]}
+
     def own(r):     # the Portal marks the records a zone makes itself SYSTEM; nobody else can add one
+        if edges and r.get("usage") and edges.get(r.get("address")) == r["usage"]:
+            return not r.get("names") and not r.get("comment")
         return not r.get("name_in_zone") and r.get("type") in ("SOA", "NS") and r.get("source") == ["SYSTEM"]
 
     def label(r):
