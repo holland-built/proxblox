@@ -264,17 +264,18 @@ async function review(action, fields) {
 }
 
 function portal(demo, kind, title) {
-    if (kind === 'dns') return element('p', 'In the Portal, open DNS and find ' + demo.zone, 'soft lookup')
     if (state.practice) {
         const disabled = element('button', 'Open in Portal')
         disabled.disabled = true
         return disabled
     }
-    const id = demo.links?.site?.split('/').pop()
-    if (!id || !/^[a-zA-Z0-9-]+$/.test(id)) return element('p', 'In the Portal, find ' + demo.space, 'soft')
+    const id = demo.links?.[kind]
+    if (!/^(ipam|dns)\/[a-z_]+\/[a-zA-Z0-9-]+$/.test(id)) {
+        return element('p', 'In the Portal, find ' + (kind === 'zone' ? demo.zone : demo.space), 'soft lookup')
+    }
     const link = element('a', 'Open in Portal', 'link')
     link.setAttribute('aria-label', 'Open in Portal: ' + title)
-    link.href = 'https://csp.infoblox.com/#/perspective/ipam/address_space/ipam/ip_space/' + id
+    link.href = 'https://csp.infoblox.com/#/' + (kind === 'zone' ? 'dns/views/object/' : 'perspective/ipam/address_space/') + id
     link.target = '_blank'
     link.rel = 'noreferrer'
     return link
@@ -331,9 +332,9 @@ function walkthrough(demo, row, ask, answer) {
         return see
     }
     step('The site', demo.space, 'This is your ' + demo.region + ' site, separate from the others.', 'site')
-    step('The addresses', demo.block, 'The whole region sits in this one block.', 'site')
-    step('The DNS zone', demo.zone, 'This zone was added just for today.', 'dns')
-    const names = step('The names', '', 'Here are your mail, VPN and file servers.', 'dns')
+    step('The addresses', demo.block, 'The whole region sits in this one block.', 'block')
+    step('The DNS zone', demo.zone, 'This zone was added just for today.', 'zone')
+    const names = step('The names', '', 'Here are your mail, VPN and file servers.', 'zone')
     for (const [name, ip] of demo.names) {
         const pair = element('div')
         pair.append(element('span', name), element('span', ip))

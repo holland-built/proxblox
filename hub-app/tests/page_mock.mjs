@@ -6,7 +6,8 @@ import {randomUUID} from 'node:crypto'
 
 const types = {'/': 'text/html', '/app.js': 'text/javascript', '/style.css': 'text/css', '/inter.woff2': 'font/woff2'}
 const names = ['www', 'mail', 'app', 'vpn', 'files'].map((name, i) => [name, '10.0.0.' + (10 + i)])
-const site = 'ipam/ip_space/00000000-0000-4000-8000-000000000001'
+const uuid = '/00000000-0000-4000-8000-00000000000'
+const links = {site: 'ipam/ip_space' + uuid + 1, block: 'ipam/address_block' + uuid + 2, zone: 'dns/auth_zone' + uuid + 3}
 const servers = ['online', 'error', 'online'].map((state, i) => ({
     server: 'demo-' + (250 + i), state, ip: '192.0.2.' + (i + 1), dns: i !== 2
 }))
@@ -76,7 +77,7 @@ function scenario(cases) {
             return done({ready, run, unconfirmed: uncertain ? [{mark: 'mark-1', text: 'DNS zone'}] : [],
                 demo: {name, region, space: owner + '-' + name, block: '10.0.0.0/16', zone: name + '.lab.example.com',
                     names: row.state === 'built' ? names : [], server, ip: servers[0].ip,
-                    made: row.state === 'built' ? 8 : 3, links: {site}}})
+                    made: row.state === 'built' ? 8 : 3, links}})
         }
         const signature = JSON.stringify({job, run, forget, fields})
         if (path === '/api/plan' || (path === '/api/clear' && dry_run === true && row)) {
