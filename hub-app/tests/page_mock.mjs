@@ -74,7 +74,7 @@ function scenario(cases) {
         }
         const signature = JSON.stringify({job, run, forget, fields})
         if (path === '/api/plan' || (path === '/api/clear' && dry_run === true && row)) {
-            if (job === 'bulk' && !files.has(fields.file)) return error('Choose a file.')
+            if (!run && job === 'bulk' && !files.has(fields.file)) return error('Choose a file.')
             if (forget && (!uncertain || forget !== 'mark-1')) return error('Unknown item.')
             line({state: 'ok', text: forget ? 'Drop the unconfirmed entry.' : run ? 'Remove ' + row.name :
                 job === 'demo' ? 'IP space for ' + fields.name : job === 'zone' ? 'Copy to ' + fields.to_zone : 'Add from ' + fields.file})
