@@ -11,6 +11,14 @@ Sales engineers can build a demo in the Infoblox Portal, walk through it on a ca
 
 Choose **Add one** to add a DNS record, reserve an IP inside a subnet or add an address block. Check the plan before choosing **Add**. To remove what a job added, choose **Undo**, review the items and confirm.
 
+| Job | What to enter |
+|---|---|
+| Create a network | Choose a subnet or address block. Give the IP space, address with size and name. An IPv4 subnet can include a DHCP range. |
+| Block websites | Choose Block or Allow, name your list and paste domains. Proxblox adds your owner prefix. Reuse the same name and purpose to add more sites to a list you created here. |
+| Compare a site | Enter the IP space and optionally choose a regional template. This only reads the site. |
+
+**Block websites** changes only the custom list. A security policy must use the list for it to take effect. Undo later additions before undoing the job that created the list.
+
 ## Practice without an account
 
 With `HUB_DEMO=1`, all data is made up. The app uses a local Portal and answers DNS inside the container. Choose a server marked online with DNS. Try copying `example.com` to `copy.example.com` in the default view, or upload this CSV.
@@ -23,6 +31,8 @@ reserve,practice,printer,,192.0.2.18
 ```
 
 You can add up to 500 rows in a file of up to 512 KB. Uploading the same file name replaces the local copy.
+
+Try creating subnet `203.0.113.0/24` in the `practice` IP space. Compare `practice` with the Americas template to see the extra subnet. Try adding `www.example.com` to a block list named `web`. Both jobs appear in **Undo**.
 
 ## Connections and storage
 

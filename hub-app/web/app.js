@@ -5,6 +5,8 @@ const main = find('main')
 const nav = find('nav')
 const progress = find('[role=status]')
 const problem = find('[role=alert]')
+const quickJobs = ['one', 'network', 'lists']
+const titles = Object.fromEntries([...nav.children].map(item => [item.dataset.job, item.textContent]))
 let state, current, working, focusAfter
 
 function element(tag, text = '', className = '') {
@@ -163,6 +165,12 @@ async function visit(job, selected) {
         else item.removeAttribute('aria-current')
     }
     if (job === 'one') return addOne()
+    if (job === 'network' || job === 'lists') return siteChange(job)
+    if (job === 'compare') {
+        screen(titles.compare)
+        formFor(job, compare)
+        return
+    }
     if (job === 'undo') {
         screen('Undo').append(button('Check again', () => visit(job)))
         const {rows, text} = await lines('history', {})
@@ -170,9 +178,8 @@ async function visit(job, selected) {
         if (!rows.length && text) return
         if (!rows.length) main.append(element('p', 'Nothing to undo. Jobs you run here show up in this list.'))
         else {
-            const jobs = {demo: 'Demo', zone: 'Copy a DNS zone', bulk: 'Add many', one: 'Add one'}
             table(['What', 'Job', 'When', 'Items', 'Actions'], rows.map(row => [
-                row.what, jobs[row.job], row.when, String(row.made), undoButton(row)
+                row.what, row.job === 'demo' ? 'Demo' : titles[row.job], row.when, String(row.made), undoButton(row)
             ]))
         }
         return
@@ -212,6 +219,36 @@ async function visit(job, selected) {
 function undoButton(row) {
     return button('Undo', () => review('Confirm undo', {job: row.job, run: row.run, dry_run: true}),
         'quiet', row.what)
+}
+
+function siteChange(job) {
+    screen(titles[job])
+    const form = formFor(job, plan)
+    if (job === 'lists') {
+        find('#hint').textContent = 'Proxblox adds ' + state.owner + '- before the name.'
+    } else {
+        const {kind, range} = form.elements
+        kind.onchange = () => {
+            range.disabled = kind.value !== 'subnet'
+            range.closest('label').hidden = range.disabled
+        }
+        kind.onchange()
+    }
+}
+
+async function compare(form) {
+    find('#comparison')?.remove()
+    const {rows, text} = await lines('compare', Object.fromEntries(new FormData(form)))
+    const result = element('section')
+    result.id = 'comparison'
+    const summary = rows.at(-1)?.state === 'ok' ? rows.pop().text : ''
+    const title = element('h2', summary || text || 'Comparison')
+    title.tabIndex = -1
+    const list = element('ul', '', 'items')
+    for (const row of rows) if (row.text) list.append(element('li', row.text))
+    result.append(title, list)
+    main.append(result)
+    focusAfter = title
 }
 
 function addOne() {
@@ -254,7 +291,8 @@ async function plan(form) {
         }
         if (!fields.file) throw Error('Choose a CSV file first.')
     }
-    const action = {demo: 'Build demo', zone: 'Copy zone', bulk: 'Add items', one: 'Add'}[current]
+    const action = {demo: 'Build demo', zone: 'Copy zone', bulk: 'Add items', one: 'Add',
+        network: 'Create network', lists: 'Save list'}[current]
     await review(action, {job: current, ...fields})
 }
 
@@ -281,20 +319,30 @@ async function review(action, fields) {
                 clearing ? {...fields, dry_run: false, confirm} : {...fields, confirm})
         } catch (error) {
             screen('Check what happened').append(button('Check past runs', () =>
-                visit(current === 'one' ? 'undo' : current, 'list')))
+                visit(quickJobs.includes(current) ? 'undo' : current, 'list')))
             throw error
         }
-        if (!clearing && fields.job === 'one') {
-            const {kind, type, name, where, value} = fields
-            const what = kind === 'record' ? type + ' record ' + (name === '@' ? '' : name + '.') + where + ' → ' + value :
-                (kind === 'reserve' ? 'reservation for ' : 'address block ') + value + ' in ' + where
+        if (!clearing && quickJobs.includes(fields.job)) {
+            const {kind, type, name, where, value, job} = fields
+            let what, verb
+            if (job === 'network') {
+                what = fields.address + ' in ' + fields.space
+                verb = 'Created'
+            } else if (job === 'lists') {
+                what = state.owner + '-' + name
+                verb = 'Saved'
+            } else {
+                what = kind === 'record' ? type + ' record ' + (name === '@' ? '' : name + '.') + where + ' → ' + value :
+                    (kind === 'reserve' ? 'reservation for ' : 'address block ') + value + ' in ' + where
+                verb = 'Added'
+            }
             const actions = element('div', '', 'actions')
-            actions.append(element('p', 'Added ' + what, 'ok'), undoButton({job: 'one', run: result.run, what}))
-            addOne()
+            actions.append(element('p', verb + ' ' + what, 'ok'), undoButton({job, run: result.run, what}))
+            await visit(job)
             find('.top').after(actions)
             return
         }
-        await visit(current === 'undo' || current === 'one' ? 'undo' : fields.job, result.run)
+        await visit(current === 'undo' || quickJobs.includes(current) ? 'undo' : fields.job, result.run)
         if (clearing || fields.job !== 'demo') {
             const message = fields.forget ? 'Entry forgotten. You can clear the remaining items now.' :
                 clearing ? 'Cleared.' : fields.job === 'zone' ? 'Zone copied.' : 'Items added.'

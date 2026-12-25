@@ -17,13 +17,13 @@ h2 { font-size: 20px; line-height: 1.3; letter-spacing: -.015em }
 header { display: flex; align-items: center; min-height: 68px; padding: 0 36px; border-bottom: 1px solid var(--line); gap: 32px }
 header b { font-size: 20px; letter-spacing: -.015em }
 #account { margin-left: auto }
-nav { display: flex; align-self: stretch }
-nav button { padding: 0 16px; font-weight: 500; color: var(--soft); border: none; border-radius: 0 }
+nav { display: flex; align-self: stretch; flex-wrap: wrap }
+nav button { padding: 0 10px; font-weight: 500; color: var(--soft); border: none; border-radius: 0 }
 nav button[aria-current] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -3px var(--green) }
 nav button:focus-visible { outline-offset: -3px }
 main { padding: 32px 36px 40px }
 body > div:not(:empty) { margin: 20px 36px 0 }
-button, input, select, .link {
+button, input, select, textarea, .link {
     font: inherit; color: inherit; min-height: 44px; min-width: 44px; max-width: 100%;
     border: 1px solid var(--edge); border-radius: 8px; background: white;
 }
@@ -36,9 +36,11 @@ button:enabled:hover, .link:hover { background: #f4f5f5 }
 .primary:enabled:hover { background: var(--green) }
 form, label { display: grid; gap: 16px; max-width: 480px; grid-template-columns: minmax(0, 1fr) }
 label { gap: 6px; font-weight: 600 }
-input, select { padding: 0 12px; font-weight: 400; width: 100% }
+label[hidden] { display: none }
+input, select, textarea { padding: 0 12px; font-weight: 400; width: 100% }
+textarea { resize: vertical; padding-block: 8px }
 select { height: 44px }
-input::placeholder { color: var(--soft) }
+input::placeholder, textarea::placeholder { color: var(--soft) }
 input[type=file] { padding: 6px }
 input::file-selector-button { font: inherit }
 form button { justify-self: start }
@@ -66,10 +68,11 @@ td:last-child { padding-right: 0 }
 td .actions { justify-content: end }
 .items { list-style: none }
 .items li { padding: 10px 0; border-bottom: 1px solid var(--line) }
-@media (max-width: 900px) {
+@media (max-width: 1360px) {
     header { flex-wrap: wrap; gap: 4px 16px; padding: 12px 16px 0 }
-    nav { order: 3; width: 100%; min-height: 48px; flex-wrap: wrap }
-    nav button { padding: 0 10px }
+    nav { order: 3; width: 100%; min-height: 48px }
+}
+@media (max-width: 900px) {
     main { padding: 24px 16px 32px }
     body > div:not(:empty) { margin: 16px 16px 0 }
     .right { margin-left: 0 }

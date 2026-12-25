@@ -10,7 +10,7 @@ ROOT = APP.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import portal
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
          "/style.css": ("web/style.css", "text/css"), "/icon.svg": ("icon.svg", "image/svg+xml"),
          "/inter.woff2": ("web/inter.woff2", "font/woff2")}
@@ -20,7 +20,9 @@ CSV = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,60}\.csv"
 ZONE = r"(?=.{1,253}$)[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?"
 VIEW = r"[A-Za-z0-9_.-]{1,64}"
 RUN = r"[a-z0-9-]{1,80}"
-VERB = {"demo": "build", "bulk": "apply", "zone": "copy", "one": "apply"}
+VERB = {"demo": "build", "bulk": "apply", "zone": "copy", "one": "apply", "network": "apply", "lists": "apply"}
+SPACE = r'[^"\\\x00-\x1f]{1,253}'
+REGION = "Americas|Europe|Asia Pacific"
 HELP = "Add your Infoblox Portal API key in Holland Hub under Proxblox, Portal key."
 UNEXPECTED = "Proxblox stopped unexpectedly. Check past runs before trying again."
 SECRET = re.compile(r"\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
@@ -81,9 +83,15 @@ def field(body, key, pattern, optional=False):
 
 def command(action, body, files):
     """Return the CLI arguments and whether this previews or executes a change."""
+    if action == "compare":
+        args = ["compare", "--space=" + field(body, "space", SPACE)]
+        template = field(body, "template", REGION, True)
+        if template:
+            args.append("--template=" + template)
+        return args + ["--json"], False, False
     job = body.get("job", "demo")
     if not isinstance(job, str) or job not in VERB:
-        raise ValueError("Pick a demo, a zone copy, a file or one item.")
+        raise ValueError("Choose a job from the menu.")
     ticket = field(body, "ticket", r"[A-Za-z0-9_-]{1,64}", True)
     if ticket and job == "demo":
         raise ValueError("A demo does not take a ticket number.")
@@ -93,7 +101,7 @@ def command(action, body, files):
         args = [job, "plan" if preview else VERB[job]]
         if job == "demo":
             name = field(body, "name", r"[a-z0-9][a-z0-9-]{0,28}[a-z0-9]")
-            region = field(body, "region", "Americas|Europe|Asia Pacific")
+            region = field(body, "region", REGION)
             vmid = field(body, "vmid", r"[1-9][0-9]{2,8}", True)
             server = field(body, "server", r"[A-Za-z0-9-]{1,63}", True)
             if vmid and server:
@@ -106,6 +114,18 @@ def command(action, body, files):
                 value = field(body, k, VIEW if k.endswith("view") else ZONE, k.endswith("view"))
                 if value:
                     args.append("--" + k.replace("_", "-") + "=" + value)
+        elif job == "network":
+            args += ["--kind=" + field(body, "kind", "block|subnet"),
+                     "--space=" + field(body, "space", SPACE),
+                     "--address=" + field(body, "address", r"[0-9A-Fa-f.:]+/[0-9]{1,3}"),
+                     "--name=" + field(body, "name", r"[^\x00-\x1f]{1,253}")]
+            dhcp = field(body, "range", r"[0-9.]+-[0-9.]+", True)
+            if dhcp:
+                args.append("--range=" + dhcp)
+        elif job == "lists":
+            args += ["--name=" + field(body, "name", r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}"),
+                     "--action=" + field(body, "action", "block|allow"),
+                     "--domains=" + field(body, "domains", r"[a-zA-Z0-9.,\t\r\n -]+")]
         elif job == "one":
             kind = field(body, "kind", "record|block|reserve")
             if kind == "record":
@@ -114,7 +134,7 @@ def command(action, body, files):
                 rtype = field(body, "type", "A|AAAA|CNAME|PTR|TXT|MX")
                 args.append("--type=" + rtype)
             else:
-                where = field(body, "where", r'[^"\\\x00-\x1f]{1,253}')
+                where = field(body, "where", SPACE)
                 name = field(body, "name", r"[^\x00-\x1f]{1,253}", True)
                 field(body, "type", "", True)
             value = field(body, "value", r"[^\x00-\x1f]{1,512}" if kind == "record" else r"[0-9A-Fa-f.:/]{1,64}")
@@ -281,11 +301,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(415, "Send JSON.")
         action = self.path.removeprefix("/api/")
         if not self.path.startswith("/api/") or action not in (
-                "owner", "files", "plan", "start", "runs", "history", "clear", "check", "servers"):
+                "owner", "files", "plan", "start", "runs", "history", "clear", "check", "servers", "compare"):
             return self.error(404, "Not found.")
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if size < 0 or size > (6 * MAX_CSV + 4096 if action == "files" else 4096):
+            limit = 6 * MAX_CSV + 4096 if action == "files" else 4096
+            if action in ("plan", "start"):
+                limit = 128 * 1024  # up to 500 domains
+            if size < 0 or size > limit:
                 return self.error(413, "The request is too large.")
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
@@ -321,7 +344,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_line(dict(done=True, ok=True))
             args, preview, write = command(action, body, hub.files())
             key = hub.credential()
-            if (preview or write) and not key and not hub.practice:
+            if (preview or write or action == "compare") and not key and not hub.practice:
                 return self.error(400, HELP)
             digest = hashlib.sha256(key.encode()).hexdigest()
             fields = {k: v for k, v in body.items() if k != "confirm" and (action != "clear" or k != "dry_run")}

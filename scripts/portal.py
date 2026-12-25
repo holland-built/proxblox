@@ -4,7 +4,7 @@ clear by recorded id, status, and the final JSON line.
 Each object goes into the run record before its create is sent, under a tag only that object carries, and
 its id is filled in when the Portal answers. Clear deletes by recorded id, newest first.
 """
-import argparse, fcntl, functools, hashlib, json, os, re, signal, subprocess, sys, tempfile
+import argparse, fcntl, functools, hashlib, ipaddress, json, os, re, signal, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV = os.environ.get
@@ -15,6 +15,7 @@ NEW_KEY = "Get a key under your name > API Keys and save it in terraform/secrets
 # What to read before a delete: the kinds that can sit inside, and the field that points back.
 INSIDE = {"dns/auth_zone": [("dns/record", "zone")],
           "ipam/address_block": [("ipam/subnet", "parent"), ("ipam/address_block", "parent"), ("ipam/address", "parent")],
+          "ipam/subnet": [("ipam/address", "parent"), ("ipam/range", "parent")],
           "ipam/ip_space": [("ipam/address_block", "space"), ("ipam/subnet", "space")]}
 JSON_OUT = "--json" in sys.argv
 FINAL = {}      # more fields for the final JSON line, such as a plan's check
@@ -164,6 +165,18 @@ def every(what, path, most=None, **query):
             out.append(r)
 
 
+def owner():
+    config = ENV("NIOSX_CONFIG") or os.path.join(HERE, "config.env")
+    if not os.path.isfile(config):
+        raise Stop("Missing config.env. Copy config.env.example and fill it in.")
+    p = subprocess.run(["bash", "-c", '. "$1"; . "$2"; niosx_check_no_cr OWNER; '
+                        'niosx_check_owner "${OWNER:-}"; printf %s "$OWNER"',
+                        "_", config, os.path.join(HERE, "scripts", "lib.sh")], capture_output=True, text=True)
+    if p.returncode:
+        raise Stop(" ".join(p.stderr.replace("!!", "").split()))
+    return p.stdout
+
+
 def account():
     code, data = portal("GET", "/v2/current_user")
     acct = (data.get("result") or {}).get("account_id")
@@ -195,6 +208,12 @@ def strangers(obj, oid, ours, found):
     SOA and NS the Portal made itself (source SYSTEM only): nothing else, whenever it was added."""
     inside = [r for child, field in INSIDE.get(obj["kind"], [])
               for r in every("what is inside " + obj["text"], DDI + child, _filter='%s=="%s"' % (field, oid))]
+    if obj["kind"] == "ipam/subnet":
+        # Fixed DHCP reservations can exist independently of IPAM address entries.
+        network = ipaddress.ip_network((found["address"], int(found["cidr"])))
+        fixed = every("DHCP reservations", DDI + "dhcp/fixed_address",
+                      _filter='ip_space=="%s"' % found["space"], _fields="id,address,ip_space")
+        inside.extend(r for r in fixed if ipaddress.ip_address(r["address"]) in network)
     if obj["kind"] == "dns/auth_zone":      # and zones under it in its view
         name = (found.get("fqdn") or "").rstrip(".")
         if not name or not found.get("view"):
@@ -203,11 +222,24 @@ def strangers(obj, oid, ours, found):
                                     _filter='fqdn~"%s" and view=="%s"' % (name, found["view"]))
                    if z.get("fqdn", "").rstrip(".").endswith("." + name)]
 
+    edges = {}
+    if obj["kind"] == "ipam/subnet":   # the Portal adds a placeholder for a subnet's first and last address
+        net = ipaddress.ip_network((found["address"], int(found["cidr"])))
+        edges = {str(net.network_address): ["IPAM NETWORK"], str(net.broadcast_address): ["IPAM BROADCAST"]}
+
     def own(r):     # the Portal marks the records a zone makes itself SYSTEM; nobody else can add one
+        if edges and r.get("usage") and edges.get(r.get("address")) == r["usage"]:
+            return not r.get("names") and not r.get("comment")
         return not r.get("name_in_zone") and r.get("type") in ("SOA", "NS") and r.get("source") == ["SYSTEM"]
-    return [" ".join(filter(None, [r.get("type"), r.get("absolute_name_spec") or r.get("fqdn")
+
+    def label(r):
+        if obj["kind"] == "ipam/subnet":
+            if r.get("start") and r.get("end"):
+                return "DHCP range %s-%s" % (r["start"], r["end"])
+            return r.get("address") or r["id"]
+        return " ".join(filter(None, [r.get("type"), r.get("absolute_name_spec") or r.get("fqdn")
                                    or "%s/%s" % (r.get("address"), r.get("cidr"))])).rstrip(".")
-            for r in inside if r.get("id") not in ours and not own(r)]
+    return [label(r) for r in inside if r.get("id") not in ours and not own(r)]
 
 
 def forget(c, run, tag):

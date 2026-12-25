@@ -5,7 +5,7 @@ import {setTimeout as wait} from 'node:timers/promises'
 import {randomUUID} from 'node:crypto'
 
 const types = {'/': 'text/html', '/app.js': 'text/javascript', '/style.css': 'text/css', '/inter.woff2': 'font/woff2'}
-const names = ['www', 'mail', 'app', 'vpn', 'files'].map((name, i) => [name, '10.0.0.' + (10 + i)])
+const names = ['www', 'mail', 'app', 'vpn', 'files'].map((name, i) => [name, '192.0.2.' + (10 + i)])
 const uuid = '/00000000-0000-4000-8000-00000000000'
 const links = {site: 'ipam/ip_space' + uuid + 1, block: 'ipam/address_block' + uuid + 2, zone: 'dns/auth_zone' + uuid + 3}
 const servers = ['online', 'error', 'online'].map((state, i) => ({
@@ -15,7 +15,7 @@ const servers = ['online', 'error', 'online'].map((state, i) => ({
 // One local browser at a time. Reset only on a new scenario.
 function scenario(cases) {
     const has = name => cases.split(',').includes(name)
-    const runs = {demo: [], zone: [], bulk: [], one: []}
+    const runs = {demo: [], zone: [], bulk: [], one: [], network: [], lists: []}
     let owner = has('no-owner') ? '' : 'demo'
     let uncertain = has('unconfirmed')
     const files = new Map()
@@ -31,7 +31,7 @@ function scenario(cases) {
     if (!has('empty') && owner) {
         if (has('five')) for (const name of ['blue', 'amber', 'sky', 'elm'])
             build({job: 'demo', name, region: 'Europe'})
-        build({job: 'demo', name: has('long') ? 'very-long-demonstration-site' : 'acme-bank',
+        build({job: 'demo', name: has('long') ? 'very-long-demonstration-site' : 'demo-site',
             region: 'Americas', server: has('no-server') ? '' : servers[0].server}, has('partial') || uncertain)
         if (has('clearing')) Object.assign(runs.demo[0], {state: 'clearing', text: 'Clear stopped part way, 2 left'})
         if (has('unreadable')) Object.assign(runs.demo[0], {state: 'partial', name: '', text: 'Run record cannot be read.'})
@@ -55,6 +55,11 @@ function scenario(cases) {
         const row = runs[job]?.find(r => r.run === run)
         const previous = pending
         pending = null
+        if (path === '/api/compare') {
+            line({state: 'skip', text: 'Extra subnet 198.51.100.0/24.'})
+            line({state: 'ok', text: 'One difference.'})
+            return done()
+        }
         if (path === '/api/history') {
             for (const [job, records] of Object.entries(runs)) {
                 for (const row of records) line({job, run: row.run, what: row.name, made: 1, when: '2026-01-01 09:42:00'})
@@ -79,9 +84,9 @@ function scenario(cases) {
             if (has('changed')) line({step: 'block', state: 'fail', text: 'The address block changed.'})
             if (body.ask) line({step: 'prove', state: has('dns-fail') || has('wrong') ? 'fail' : 'ok',
                 text: has('dns-fail') ? 'No answer from this laptop. You may need a VPN.' :
-                    has('wrong') ? 'Wrong answer from the server.' : 'The server answered with 10.0.0.10.'})
+                    has('wrong') ? 'Wrong answer from the server.' : 'The server answered with 192.0.2.10.'})
             return done({ready, run, unconfirmed: uncertain ? [{mark: 'mark-1', text: 'DNS zone'}] : [],
-                demo: {name, region, space: owner + '-' + name, block: '10.0.0.0/16', zone: name + '.lab.example.com',
+                demo: {name, region, space: owner + '-' + name, block: '192.0.2.0/24', zone: name + '.lab.example.com',
                     names: row.state === 'built' ? names : [], server, ip: servers[0].ip,
                     made: row.state === 'built' ? 8 : 3, links}})
         }
@@ -91,7 +96,7 @@ function scenario(cases) {
             if (forget && (!uncertain || forget !== 'mark-1')) return error('Unknown item.')
             line({state: 'ok', text: forget ? 'Drop the unconfirmed entry.' : run ? 'Remove ' + row.name :
                 job === 'demo' ? 'IP space for ' + fields.name : job === 'zone' ? 'Copy to ' + fields.to_zone :
-                job === 'one' ? 'Add ' + fields.name : 'Add from ' + fields.file})
+                job === 'bulk' ? 'Add from ' + fields.file : 'Add ' + fields.name})
             if (has('invalid')) {
                 line({state: 'fail', text: 'This name is already in use.'})
                 return done({ok: false})

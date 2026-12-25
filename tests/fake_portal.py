@@ -55,6 +55,38 @@ elif path == "/v2/current_user":
         open(env("NIOSX_SECRETS"), "w").write('infoblox_api_key = "SOMEONE-ELSES-KEY"\n')
 elif path == "/v2/current_user/accounts":
     body = {"results": [{"id": "acct-0", "name": "Other"}, {"id": "acct-1", "name": "Token Labs"}]}
+elif path.startswith("/api/atcfw/v1/named_lists"):
+    lists = st.setdefault("lists", {})
+    oid = path.removeprefix("/api/atcfw/v1/named_lists").strip("/").split("/")[0]
+    payload = json.loads(args[args.index("-d") + 1]) if "-d" in args else {}
+    if method == "GET" and not oid:
+        start = int(query.get("_offset", 0))
+        limit = min(int(query.get("_limit", 1000)), int(env("STUB_PAGE_CAP", 1000)))
+        body = {"results": list(lists.values())[start:start + limit]}
+    elif method == "POST" and not oid:
+        if any(row["name"] == payload["name"] for row in lists.values()):
+            code = 409
+        else:
+            st["n"] += 1
+            oid = str(st["n"])
+            lists[oid] = dict(payload, id=st["n"], policies=[])
+            code, body = 201, {"results": {"id": st["n"]}}
+    elif oid not in lists:
+        code = 404
+    elif method == "GET":
+        body = {"results": lists[oid]}
+    elif method == "PATCH" and path.endswith("/items"):
+        items = lists[oid]["items_described"]
+        remove = {i["item"] for i in payload.get("deleted_items_described", [])}
+        items[:] = [i for i in items if i["item"] not in remove]
+        items.extend(payload.get("inserted_items_described", []))
+    elif method == "DELETE":
+        del lists[oid]
+        code = 204
+    else:
+        code = 400
+    if hit and how in ("lost", "noid"):
+        code, body = (0 if how == "lost" else 201), {}
 elif "detail_hosts" in path and env("STUB_HOSTS"):
     hosts = [h for h in json.loads(env("STUB_HOSTS")) if not terms or h["display_name"] == terms[0][2]]
     start = int(query.get("_offset", 0))
@@ -87,7 +119,7 @@ elif method == "POST":
     made = json.loads(args[args.index("-d") + 1])
     # was this object already in the run record when its create arrived?
     runs = env("NIOSX_RUNS_DIR")
-    marks = [o["mark"] for f in os.listdir(runs) if f.endswith(".json")
+    marks = [o.get("mark") for f in os.listdir(runs) if f.endswith(".json")
              for o in json.load(open(os.path.join(runs, f)))["made"]]
     tags = made.get("tags") or {}
     st["on_record"].append((tags.get("niosx_demo") or tags.get("niosx_change")) in marks)
@@ -108,12 +140,19 @@ elif method == "POST":
             st["live"]["dns/record/guest"] = {"zone": oid, "type": "NS", "name_in_zone": "",
                                               "absolute_name_spec": made["fqdn"] + ".",
                                               "rdata": {"dname": "ns.elsewhere.example.net."}}
+    if kind == "ipam/subnet" and not (hit and how == "vanish"):
+        import ipaddress     # the real Portal adds its own first and last address to a new subnet
+        net = ipaddress.ip_network("%s/%s" % (made["address"], made["cidr"]), strict=False)
+        for at, use in ((net.network_address, "IPAM NETWORK"), (net.broadcast_address, "IPAM BROADCAST")):
+            st["own"]["ipam/address/edge-%d-%s" % (st["n"], use.split()[1].lower())] = {
+                "parent": oid, "address": str(at), "space": made.get("space"), "usage": [use], "names": [],
+                "comment": ""}
     code, body = 201, {"result": {"id": oid}}
     if hit and how not in ("vanish", "alter", "squat"):
         code, body = (0, {}) if how == "lost" else (201, {})
 elif method == "DELETE":
     code = 204 if st["live"].pop(kind, None) is not None else 404
-    st["own"] = {i: o for i, o in st["own"].items() if o["zone"] != kind}
+    st["own"] = {i: o for i, o in st["own"].items() if o.get("zone", o.get("parent")) != kind}
 with open(store, "w") as f:
     json.dump(st, f)
 print(code)
