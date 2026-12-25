@@ -5,17 +5,17 @@ Each object goes into the run record before its create is sent, under a tag
 only that object carries, and its id is filled in when the Portal answers.
 Clear deletes by recorded id, newest first. It never builds or removes a VM.
 """
-import ipaddress, json, os, re, secrets, socket, subprocess, time
+import ipaddress, json, os, re, secrets, socket, time
 
 import portal as shared
-from portal import DDI, ENV, HERE, JSON_OUT, Parser, Stop, account, matching, portal, rows, save, say, words
+from site_network import demo_template
+from portal import DDI, ENV, HERE, JSON_OUT, Parser, Stop, account, matching, owner, portal, rows, save, say, words
 
 BAD_SETTING = None      # said inside main, so even this ends with the final JSON line
 try:
     WAIT = int(ENV("NIOSX_DEMO_WAIT") or 180)       # seconds for a new zone to reach the server
     DNS_PORT = int(ENV("NIOSX_DNS_PORT") or 53)
-    with open(os.path.join(HERE, "scripts", "demo-template.json")) as _f:
-        TEMPLATE = json.load(_f)
+    TEMPLATE = demo_template()
     TEMPLATE["blocks"], TEMPLATE["names"], TEMPLATE["dns_parent"], TEMPLATE["dns_view"]
 except (OSError, ValueError, KeyError, TypeError) as _e:
     TEMPLATE = {"blocks": {}}
@@ -24,18 +24,6 @@ except (OSError, ValueError, KeyError, TypeError) as _e:
 
 
 # ---- what a build makes, shared by plan and build ----
-def owner():
-    config = ENV("NIOSX_CONFIG") or os.path.join(HERE, "config.env")
-    if not os.path.isfile(config):
-        raise Stop("Missing config.env. Copy config.env.example and fill it in.")
-    p = subprocess.run(["bash", "-c", '. "$1"; . "$2"; niosx_check_no_cr OWNER; '
-                        'niosx_check_owner "${OWNER:-}"; printf %s "$OWNER"',
-                        "_", config, os.path.join(HERE, "scripts", "lib.sh")], capture_output=True, text=True)
-    if p.returncode:
-        raise Stop(" ".join(p.stderr.replace("!!", "").split()))
-    return p.stdout
-
-
 HOSTS = "/api/infra/v1/detail_hosts"
 
 

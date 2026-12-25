@@ -1,26 +1,31 @@
 #!/usr/bin/env python3
-"""./niosx zone, bulk and one: add many things to one Portal account, and clear exactly what a run added.
+"""Plan, apply and undo changes in one Portal account, or compare a site read-only.
 
 zone copies a DNS zone's records to a new name or view in the same account. bulk adds DNS records, address
 blocks and reserved addresses from a file in changes/. one supplies a single row directly.
-All plan first. copy and apply only add, and refuse a changed or expired plan (5 minutes). Each object goes into the run record before its create is sent, under a
+Network uses the same add steps. Lists mark their own entries in descriptions.
+All changes plan first. copy and apply only add, and refuse a changed or expired plan (5 minutes). Each object goes into the run record before its create is sent, under a
 niosx_change tag only it carries, so clear can find and remove it, newest first.
 """
-import argparse, csv, hashlib, io, ipaddress, itertools, json, os, re, secrets, stat, subprocess, time
+import argparse, csv, hashlib, io, ipaddress, itertools, json, os, re, secrets, stat, subprocess, sys, time
 
 import portal as shared
+import site_lists, site_network
 from portal import DDI, ENV, FINAL, HERE, JSON_OUT, RUNS, Parser, Stop, account, matching, portal, rows, save, say, words
 
+API = sys.modules[__name__]
 TAG = "niosx_change"
 LIMIT, PLAN_LIFE, SHOWN, MAX_ROWS = 5000, 300, 20, 500
 COPIED = ("A", "AAAA", "CNAME", "PTR", "NS", "DNAME", "TXT", "MX", "SRV", "CAA")
 ADDED = ("A", "AAAA", "CNAME", "PTR", "TXT", "MX")
 KINDS = {"record": "dns/record", "block": "ipam/address_block", "reserve": "ipam/address"}
-WORDS = {"dns/record": "DNS records", "ipam/address_block": "Address blocks", "ipam/address": "Reserved addresses"}
+WORDS = {"ipam/subnet": "Subnets", "ipam/range": "DHCP ranges",
+         "dns/record": "DNS records", "ipam/address_block": "Address blocks", "ipam/address": "Reserved addresses"}
 CHANGES = ENV("NIOSX_CHANGES_DIR") or os.path.join(HERE, "changes")
 NAME = r"(?=.{1,253}$)[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?"
-NOUN = {"zone": "zone copy", "bulk": "bulk run", "one": "single addition"}
-EMPTY = {"zone": "No zone copies to clear.", "bulk": "No bulk runs to clear.", "one": "No single additions to clear."}
+NOUN = {"network": "network", "lists": "list change", "zone": "zone copy", "bulk": "bulk run", "one": "single addition"}
+EMPTY = {"network": "No networks to clear.", "lists": "No list changes to clear.",
+         "zone": "No zone copies to clear.", "bulk": "No bulk runs to clear.", "one": "No single additions to clear."}
 
 
 # ---- shared by every job ----
@@ -131,6 +136,8 @@ def listed(lines):
 def clear(c):
     if not c.dry_run:
         needs_ticket(c)
+    if c.job == "lists":
+        return site_lists.clear(API, c)
     return shared.clear(c, c.job, TAG, NOUN[c.job], c.ticket or "")
 
 
@@ -479,16 +486,22 @@ def bulk_survey(c):
     return s
 
 
+def survey_additions(c):
+    if c.job == "network":
+        return site_network.network_survey(API, c)
+    return bulk_survey(c)
+
+
 def counts(items):
-    return [(WORDS[kind], sum(1 for i in items if i[1] == kind)) for kind in KINDS.values()
+    return [(WORDS[kind], sum(1 for i in items if i[1] == kind)) for kind in (*KINDS.values(), "ipam/subnet", "ipam/range")
             if any(i[1] == kind for i in items)]
 
 
 def bulk_plan(c):
-    s = bulk_survey(c)
+    s = survey_additions(c)
     listed([("add", "ok", "Adds " + i[0]) for i in s["items"]])
     check = keep_plan(c.job, s["account"], s["state"])
-    if not JSON_OUT and c.job == "one":
+    if not JSON_OUT and c.job in ("one", "network"):
         print("Within 5 minutes, repeat the command with apply instead of plan and add --check " + check)
     elif not JSON_OUT:
         print("Add it within 5 minutes with: ./niosx bulk apply --file %s --check %s" % (c.file, check))
@@ -497,9 +510,9 @@ def bulk_plan(c):
 
 def bulk_apply(c):
     needs_ticket(c)
-    s = bulk_survey(c)
+    s = survey_additions(c)
     use_plan(c.job, c, s["account"], s["state"])
-    name = c.file
+    name = c.name if c.job == "network" else c.file
     if c.job == "one":
         label, kind, body = s["items"][0]
         name = label
@@ -598,15 +611,32 @@ def parse():
             for parser in (s, row):
                 parser.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
                 parser.add_argument("--ticket", type=ticket, help="ticket number, saved as the change_ref tag")
+    additions = {}
+    for name, module in (("network", site_network), ("lists", site_lists)):
+        actions = jobs.add_parser(name).add_subparsers(dest="cmd", required=True)
+        additions[name] = actions
+        module.arguments(actions.add_parser("plan"))
+        apply = actions.add_parser("apply")
+        module.arguments(apply)
+        apply.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
+        apply.add_argument("--ticket", type=ticket)
+    diff = jobs.add_parser("compare", help="compare a site with its template without changing it")
+    diff.set_defaults(cmd="compare")
+    diff.add_argument("--space", required=True)
+    diff.add_argument("--template")
+    diff.add_argument("--json", action="store_true")
     history = jobs.add_parser("runs", help="list all runs not cleared yet")
     history.set_defaults(cmd="runs")
     history.add_argument("--json", action="store_true", help="one JSON object per line")
-    for job in (zone, bulk, single):
+    for job in (zone, bulk, single, *additions.values()):
         s = job.add_parser("clear", help="remove what one run added, newest first")
         s.add_argument("--run", required=True, type=run_id)
         s.add_argument("--dry-run", action="store_true", help="show what would go, remove nothing")
-        s.add_argument("--forget", metavar="MARK", help="drop the one object with this mark from the record, if it "
-                       "cannot be found: only when you know its create never landed")
+        if job is additions["lists"]:
+            s.set_defaults(forget=None)
+        else:
+            s.add_argument("--forget", metavar="MARK", help="drop the one object with this mark from the record, if it "
+                           "cannot be found: only when you know its create never landed")
         s.add_argument("--ticket", type=ticket, help="ticket number, saved in the run record")
         job.add_parser("status", help="runs not cleared yet").add_argument("--run", type=run_id)
         for s in job.choices.values():
@@ -615,10 +645,18 @@ def parse():
 
 
 def command(c):
+    if c.job == "compare":
+        return site_network.compare(API, c)
+    if c.job == "lists":
+        if c.cmd == "plan":
+            return site_lists.plan(API, c)
+        if c.cmd == "apply":
+            needs_ticket(c)
+            return site_lists.apply(API, c)
     return {"runs": runs, "plan": zone_plan if c.job == "zone" else bulk_plan, "copy": zone_copy, "apply": bulk_apply,
             "clear": clear, "status": status}[c.cmd](c)
 
 
-shared.finish(parse, {cmd: command for cmd in ("plan", "copy", "apply", "clear", "status", "runs")},
+shared.finish(parse, {cmd: command for cmd in ("plan", "copy", "apply", "clear", "status", "runs", "compare")},
               ("copy", "apply", "clear"),
               "Another build, copy or clear is running. Try again when it finishes.")
