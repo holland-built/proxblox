@@ -54,10 +54,11 @@ async function walk(page, keyboard) {
         const problems = await page.evaluate(() => {
             const result = []
             if (document.documentElement.scrollWidth > innerWidth) result.push('Sideways scroll')
-            for (const node of document.querySelectorAll('a,button,input,select')) {
+            for (const node of document.querySelectorAll('a,button,input,select,textarea')) {
+                if (node.closest('[hidden]')) continue
                 const {height, width} = node.getBoundingClientRect()
                 if (width < 44 || height < 44) result.push(node.outerHTML)
-                if (node.matches('input,select') && !node.labels.length) result.push('Unlabelled ' + node.name)
+                if (node.matches('input,select,textarea') && !node.labels.length) result.push('Unlabelled ' + node.name)
             }
             return result
         })
@@ -302,6 +303,26 @@ async function walk(page, keyboard) {
     await see('Cleared.')
     assert(calls.some(c => c.run === preview.run && c.job === 'one' && c.confirm && c.dry_run === false))
     assert.equal(await control('Undo: web').count(), 0)
+    await activate('Create a network')
+    await type('IP space', 'practice')
+    await type('Address with size', '198.51.100.0/24')
+    await type('Name', 'branch')
+    await activate('See the plan')
+    await see('Add branch')
+    await activate('Create network')
+    await see('Created 198.51.100.0/24 in practice')
+    await activate('Block websites')
+    await type('List name', 'web')
+    await type('Domains, one per line or comma-separated', 'www.example.com')
+    await activate('See the plan')
+    await see('Add web')
+    await activate('Save list')
+    await see('Saved demo-web')
+    await activate('Compare a site')
+    await type('IP space', 'practice')
+    await activate('Compare')
+    await see('Extra subnet 198.51.100.0/24.')
+    assert.equal(calls.at(-1).path, '/api/compare')
     await activate('Demos')
     await see('Ready to show.')
 }

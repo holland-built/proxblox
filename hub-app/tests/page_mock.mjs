@@ -15,7 +15,7 @@ const servers = ['online', 'error', 'online'].map((state, i) => ({
 // One local browser at a time. Reset only on a new scenario.
 function scenario(cases) {
     const has = name => cases.split(',').includes(name)
-    const runs = {demo: [], zone: [], bulk: [], one: []}
+    const runs = {demo: [], zone: [], bulk: [], one: [], network: [], lists: []}
     let owner = has('no-owner') ? '' : 'demo'
     let uncertain = has('unconfirmed')
     const files = new Map()
@@ -55,6 +55,11 @@ function scenario(cases) {
         const row = runs[job]?.find(r => r.run === run)
         const previous = pending
         pending = null
+        if (path === '/api/compare') {
+            line({state: 'skip', text: 'Extra subnet 198.51.100.0/24.'})
+            line({state: 'ok', text: 'One difference.'})
+            return done()
+        }
         if (path === '/api/history') {
             for (const [job, records] of Object.entries(runs)) {
                 for (const row of records) line({job, run: row.run, what: row.name, made: 1, when: '2026-01-01 09:42:00'})
@@ -91,7 +96,7 @@ function scenario(cases) {
             if (forget && (!uncertain || forget !== 'mark-1')) return error('Unknown item.')
             line({state: 'ok', text: forget ? 'Drop the unconfirmed entry.' : run ? 'Remove ' + row.name :
                 job === 'demo' ? 'IP space for ' + fields.name : job === 'zone' ? 'Copy to ' + fields.to_zone :
-                job === 'one' ? 'Add ' + fields.name : 'Add from ' + fields.file})
+                job === 'bulk' ? 'Add from ' + fields.file : 'Add ' + fields.name})
             if (has('invalid')) {
                 line({state: 'fail', text: 'This name is already in use.'})
                 return done({ok: false})

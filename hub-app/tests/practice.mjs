@@ -117,6 +117,32 @@ try {
     }
     console.log('one record, reservation and address block added and undone')
 
+    await press('Create a network')
+    await fill('IP space', 'practice')
+    await fill('Address with size', '198.51.100.0/24')
+    await fill('Name', 'branch')
+    await fill('DHCP range (optional)', '198.51.100.10-198.51.100.40')
+    await press('See the plan')
+    await confirm('Create network')
+    await see('Created 198.51.100.0/24 in practice')
+    await press('Compare a site')
+    await fill('IP space', 'practice')
+    await press('Compare')
+    await see('Extra subnet 198.51.100.0/24')
+    await press('Block websites')
+    await fill('List name', 'web')
+    await fill('Domains, one per line or comma-separated', 'www.example.com\nmail.example.com')
+    await press('See the plan')
+    await confirm('Save list')
+    await see('Saved sample-web')
+    await press('Undo')
+    for (const job of ['Block websites', 'Create a network']) {
+        await page.getByRole('row').filter({hasText: job}).getByRole('button').click()
+        await confirm('Confirm undo')
+        await see('Cleared.')
+    }
+    console.log('network compared and undone, website list saved and undone')
+
     await press('Servers')
     await see('No DNS')
     await press('Demos')

@@ -1,3 +1,9 @@
+# 1.2.0
+
+- Create a subnet or address block and undo it.
+- Create or extend your own block and allow lists, then undo just your additions.
+- Compare a site with its template without changing it.
+
 # 1.1.0
 
 - Add one DNS record, reserve an IP or add an address block without a CSV.

@@ -17,6 +17,9 @@
       <button data-job="zone">Copy a DNS zone</button>
       <button data-job="bulk">Add many</button>
       <button data-job="one">Add one</button>
+      <button data-job="network">Create a network</button>
+      <button data-job="lists">Block websites</button>
+      <button data-job="compare">Compare a site</button>
       <button data-job="undo">Undo</button>
       <button data-job="servers">Servers</button>
     </nav>
@@ -73,6 +76,45 @@
       </select></label>
       <label>Ticket number (optional)<input name="ticket" maxlength="64"></label>
       <button class="primary">See the plan</button>
+    </form>
+  </template>
+  <template id="network">
+    <form>
+      <label>IP space<input name="space" required maxlength="253" placeholder="practice"></label>
+      <label>What<select name="kind">
+        <option value="subnet">Subnet</option>
+        <option value="block">Address block</option>
+      </select></label>
+      <label>Address with size<input name="address" required placeholder="198.51.100.0/24"></label>
+      <label>Name<input name="name" required maxlength="253" placeholder="branch"></label>
+      <label>DHCP range (optional)<input name="range" placeholder="198.51.100.10-198.51.100.40"></label>
+      <label>Ticket number (optional)<input name="ticket" maxlength="64"></label>
+      <button class="primary">See the plan</button>
+    </form>
+  </template>
+  <template id="lists">
+    <p>Only lists you created here can be updated. A security policy must use the list to block or allow sites.</p>
+    <form>
+      <label>List purpose<select name="action">
+        <option value="block">Block</option>
+        <option value="allow">Allow</option>
+      </select></label>
+      <label>List name<input name="name" required maxlength="63" placeholder="websites" aria-describedby="hint"></label>
+      <p class="soft" id="hint"></p>
+      <label>Domains, one per line or comma-separated<textarea name="domains" required rows="5" spellcheck="false" placeholder="www.example.com"></textarea></label>
+      <label>Ticket number (optional)<input name="ticket" maxlength="64"></label>
+      <button class="primary">See the plan</button>
+    </form>
+  </template>
+  <template id="compare">
+    <p>Check the site against its template. Nothing will change.</p>
+    <form>
+      <label>IP space<input name="space" required maxlength="253" placeholder="practice"></label>
+      <label>Template<select name="template">
+        <option value="">Detect automatically</option>
+        <option>Americas</option><option>Europe</option><option>Asia Pacific</option>
+      </select></label>
+      <button class="primary">Compare</button>
     </form>
   </template>
   <template id="record">
