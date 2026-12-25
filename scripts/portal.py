@@ -101,7 +101,7 @@ def read_key(mounted):
     return k
 
 
-def call(method, path, body=None, **query):
+def call(method, path, body=None, *, credential=None, **query):
     """One Portal call: the code and the text of the answer. The key goes in on stdin, never on the command line."""
     cmd = ["curl", "-q", "-s", "-K", "-", "--connect-timeout", "5", "--max-time", "30", "-w", "\n%{http_code}"]
     if method != "GET":
@@ -110,7 +110,7 @@ def call(method, path, body=None, **query):
         cmd += ["-G", "--data-urlencode", "%s=%s" % (name, value)]
     if body is not None:
         cmd += ["-H", "Content-Type: application/json", "-d", json.dumps(body)]
-    out = subprocess.run(cmd + [CSP + path], input='header = "Authorization: Token %s"\n' % key(),
+    out = subprocess.run(cmd + [CSP + path], input='header = "Authorization: Token %s"\n' % (credential or key()),
                          capture_output=True, text=True).stdout
     text, _, code = out.rpartition("\n")
     return int(code) if code.isdigit() else 0, text

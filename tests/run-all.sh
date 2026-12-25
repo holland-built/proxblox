@@ -4,7 +4,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 fail=0
-for t in "$HERE"/test_*.py; do
+for t in "$HERE"/test_*.py "$HERE/../hub-app/tests"/test_*.py; do
   echo "== $(basename "$t") =="
   python3 "$t" || fail=1
   echo
