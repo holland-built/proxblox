@@ -53,9 +53,13 @@ elif path == "/v2/current_user":
     body = {"result": {"account_id": env("STUB_ACCOUNT", "acct-1")}}
     if env("STUB_SWAP_KEY"):
         open(env("NIOSX_SECRETS"), "w").write('infoblox_api_key = "SOMEONE-ELSES-KEY"\n')
-elif "detail_hosts" in path and env("STUB_HOST_REGISTERED"):
+elif "detail_hosts" in path and env("STUB_HOSTS"):
+    hosts = [h for h in json.loads(env("STUB_HOSTS")) if not terms or h["display_name"] == terms[0][2]]
+    start = int(query.get("_offset", 0))
+    body = {"results": hosts[start:start + 1]}
+elif "detail_hosts" in path and env("STUB_HOST_REGISTERED") and not int(query.get("_offset", 0)):
     body = {"results": [{"id": "h1", "display_name": terms[0][2], "ip_address": env("STUB_HOST_IP", "10.0.0.9")}]}
-elif kind == "dns/host" and not env("STUB_NO_DNS"):
+elif kind == "dns/host" and not env("STUB_NO_DNS") and not int(query.get("_offset", 0)):
     body = {"results": [{"id": "dns/host/1", "address": terms[0][2], "absolute_name": "ns1.lab.example.com."}]}
 elif kind == "dns/view":
     views = st.get("views") or {"default": "dns/view/1", "lab": "dns/view/2"}

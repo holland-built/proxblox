@@ -46,11 +46,15 @@ NIOS-X on Proxmox.
   ./niosx show [vmid]
         Print the walk through Proxmox and the Portal, even offline.
 
-  ./niosx demo plan|build --name NAME --region REGION [--vmid N]
+  ./niosx demo plan|build --name NAME --region REGION [--vmid N | --server NAME]
+  ./niosx demo servers
+  ./niosx demo check --run RUN-ID [--ask]
   ./niosx demo clear --run RUN-ID [--dry-run]
   ./niosx demo status
         Build a customer demo in the Portal: a site, an address block and
         DNS names. Clear removes exactly what that run made. Start with plan.
+        Plan with --look to check for existing names. Build with --no-prove
+        to leave the DNS query for check --ask. Use --server for a Portal name.
         --vmid names a server you already built, to answer a DNS query.
 
   ./niosx zone plan|copy --zone NAME [--view V] --to-zone NAME [--to-view V]

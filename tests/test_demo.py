@@ -443,4 +443,92 @@ def _(ws):
     same((rc, "No readable run record" in json_lines(out, False)[0][-1]["text"]), (1, True), "a broken record in clear")
 
 
+
+@test("a mounted key wins, and an invalid one never falls back to the saved key")
+def _(ws):
+    path = os.path.join(ws.dir, "mounted")
+    for value in ("", "join.ibjt", "one\ntwo", 'bad"word', "REPLACE_WITH_CSP_API_KEY"):
+        open(path, "w").write(value)
+        assert demo(ws, "build", *ARGS, NIOSX_KEY_FILE=path)[0] == 1
+    open(path, "w").write("changed")
+    assert demo(ws, "build", *ARGS, NIOSX_KEY_FILE=path, NIOSX_KEY_HASH="old")[0] == 1
+    assert not ws.read(ws.log)
+    open(path, "w").write("FAKE-API-KEY-for-tests\n")
+    assert demo(ws, "build", *ARGS, NIOSX_KEY_FILE=path, NIOSX_SECRETS="missing")[0] == 0
+
+
+@test("only exact owner-number names on every page, no duplicates or offline builds")
+def _(ws):
+    hosts = [dict(id=str(i), display_name=name, ip_address="192.0.2.%d" % i,
+                  composite_status="offline" if i == 2 else "online")
+             for i, name in enumerate(("other-250", "tester-west-250", "tester-251", "tester-252"))]
+    for name in ("other-250", "tester-west-250", "tester-1a"):
+        assert demo(ws, "plan", *ARGS, "--server", name)[0] != 0
+    assert demo(ws, "plan", *ARGS, "--server", "tester-250", "--vmid", "250")[0] == 2
+    assert not ws.read(ws.log)
+    env = dict(STUB_HOSTS=json.dumps(hosts), STUB_NO_DNS="1")
+    *got, last = map(json.loads, demo(ws, "servers", "--json", **env)[1].splitlines())
+    assert last["ok"] and [h["server"] for h in got] == ["tester-251", "tester-252"]
+    assert got[0]["state"] == "offline" and not got[1]["dns"]
+    assert demo(ws, "plan", *ARGS, "--server", "tester-251", "--look", STUB_HOSTS=env["STUB_HOSTS"])[0] == 1
+    dup = json.dumps(hosts + [dict(hosts[-1], id="duplicate")])
+    for args in (("servers",), ("build", *ARGS, "--server", "tester-252")):
+        assert demo(ws, *args, STUB_HOSTS=dup)[0] == 1
+    assert not sent(ws, "POST")
+
+
+@test("look and build catch another owner's zone or our space before writing")
+def _(ws):
+    for kind, obj in (("dns/auth_zone", {"fqdn": "acme-bank.lab.example.com"}),
+                      ("ipam/ip_space", {"name": "tester-acme-bank"})):
+        json.dump(dict(live={kind + "/9": obj}, own={}, n=9, on_record=[]),
+                  open(os.path.join(ws.dir, "portal.json"), "w"))
+        for args in (("plan", "--look"), ("build",)):
+            rc, out = demo(ws, *args, *ARGS)
+            assert rc == 1 and "is already in this account. Pick another name." in out
+    assert not sent(ws, "POST")
+
+
+@test("check reads old and new records, keeps DNS separate and catches changed values and tags")
+def _(ws):
+    env, asked = name_server("10.0.0.10")
+    assert demo(ws, "build", *ARGS, "--server", "tester-250", "--no-prove", **env)[0] == 0
+    assert not asked
+    rec = record(ws)
+    args = ("check", "--run", rec["run"], "--json")
+    for dns, result in ((env, "answered"), (name_server("10.0.0.11")[0], "wrong answer"),
+                        (dict(env, NIOSX_DNS_PORT="1"), "no answer")):
+        *steps, last = map(json.loads, demo(ws, *args, "--ask", **dns)[1].splitlines())
+        assert last["ready"] and last["demo"]["ip"] == "127.0.0.1"
+        assert steps[-1]["step"] == "prove" and result in steps[-1]["text"].lower()
+    assert len(asked) == 1
+    old = {k: rec[k] for k in ("run", "status", "account", "name", "region", "made")}
+    path = os.path.join(ws.dir, "runs", rec["run"] + ".json")
+    json.dump(old, open(path, "w"))
+    *steps, last = map(json.loads, demo(ws, *args)[1].splitlines())
+    assert len(steps) == 8 and last["ready"] and last["demo"]["names"][0] == ["www", "10.0.0.10"]
+    assert last["demo"]["links"]["site"] == SITE[0]
+    for status in ("partial", "clearing"):
+        json.dump(dict(old, status=status), open(path, "w"))
+        assert not json.loads(demo(ws, *args)[1].splitlines()[-1])["ready"]
+    json.dump(old, open(path, "w"))
+    data = portal(ws)
+    for key, change in zip(ALL, (dict(name="changed"), dict(cidr=17), dict(fqdn="other"),
+                                  dict(rdata={"address": "192.0.2.1"}), dict(tags={}))):
+        data[key].update(change)
+    portal(ws, add=data)
+    *steps, last = map(json.loads, demo(ws, *args)[1].splitlines())
+    assert not last["ready"] and [s["state"] for s in steps] == ["fail"] * 5 + ["ok"] * 3
+    assert not sent(ws, "DELETE") and len(sent(ws, "POST")) == 8
+
+
+@test("check identifies the mark of an unconfirmed create")
+def _(ws):
+    demo(ws, "build", *ARGS, STUB_PORTAL_FAIL="lost " + ZONE)
+    rec = record(ws)
+    last = json.loads(demo(ws, "check", "--run", rec["run"], "--json")[1].splitlines()[-1])
+    assert not last["ready"] and last["unconfirmed"] == [
+        {k: rec["made"][-1][k] for k in ("mark", "text")}]
+
+
 sys.exit(report())

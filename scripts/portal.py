@@ -4,7 +4,7 @@ clear by recorded id, status, and the final JSON line.
 Each object goes into the run record before its create is sent, under a tag only that object carries, and
 its id is filled in when the Portal answers. Clear deletes by recorded id, newest first.
 """
-import argparse, fcntl, functools, json, os, re, subprocess, sys, tempfile
+import argparse, fcntl, functools, hashlib, json, os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV = os.environ.get
@@ -78,12 +78,24 @@ def load(run_id, cmd="demo"):
 # ---- the Portal ----
 @functools.lru_cache(None)      # read once: the account check and every later call use this same key
 def key():
+    k = read_key(ENV("NIOSX_KEY_FILE"))
+    expected = ENV("NIOSX_KEY_HASH")
+    if expected and hashlib.sha256(k.encode()).hexdigest() != expected:
+        raise Stop("The Portal key changed. Plan again.")
+    return k
+
+
+def read_key(mounted):
     try:
-        with open(ENV("NIOSX_SECRETS") or os.path.join(HERE, "terraform", "secrets.auto.tfvars")) as f:
-            found = re.findall(r'^\s*infoblox_api_key\s*=\s*"(.*)"\s*$', f.read(), re.M)
-    except OSError:
-        found = []
-    k = found[-1] if found else ""
+        if mounted:
+            with open(mounted) as f:
+                k = f.read().rstrip("\n")
+        else:
+            with open(ENV("NIOSX_SECRETS") or os.path.join(HERE, "terraform", "secrets.auto.tfvars")) as f:
+                found = re.findall(r'^\s*infoblox_api_key\s*=\s*"(.*)"\s*$', f.read(), re.M)
+            k = found[-1] if found else ""
+    except (OSError, UnicodeError):
+        k = ""
     if not k or k == "REPLACE_WITH_CSP_API_KEY" or k.endswith(".ibjt") or re.search(r'["\\\x00-\x1f]', k):
         raise Stop("No usable Portal API key. " + NEW_KEY)
     return k
@@ -335,5 +347,5 @@ def finish(parse, commands, writes, busy):
         code = 2 if isinstance(e, Usage) else 1
         FINAL.clear()
     if JSON_OUT:
-        print(json.dumps(dict({"done": True, "ok": ok, "run": run}, **(FINAL if ok else {}))))
+        print(json.dumps(dict({"done": True, "ok": ok, "run": run}, **(FINAL if ok or "ready" in FINAL else {}))))
     sys.exit(0 if ok else code)
