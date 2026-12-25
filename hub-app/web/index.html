@@ -16,6 +16,8 @@
       <button data-job="demo">Demos</button>
       <button data-job="zone">Copy a DNS zone</button>
       <button data-job="bulk">Add many</button>
+      <button data-job="one">Add one</button>
+      <button data-job="undo">Undo</button>
       <button data-job="servers">Servers</button>
     </nav>
     <strong id="practice" hidden>Made-up data</strong>
@@ -61,6 +63,34 @@
       <label>Ticket number (optional)<input name="ticket" maxlength="64"></label>
       <button class="primary">See the plan</button>
     </form>
+  </template>
+  <template id="one">
+    <form>
+      <label>What<select name="kind">
+        <option value="record">DNS record</option>
+        <option value="reserve">Reserve an IP</option>
+        <option value="block">Address block</option>
+      </select></label>
+      <label>Ticket number (optional)<input name="ticket" maxlength="64"></label>
+      <button class="primary">See the plan</button>
+    </form>
+  </template>
+  <template id="record">
+    <label>Zone<input name="where" required placeholder="example.com"></label>
+    <label>Name<input name="name" required placeholder="web or @ for the zone itself"></label>
+    <label>Type<select name="type">
+      <option>A</option><option>AAAA</option><option>CNAME</option>
+      <option>PTR</option><option>TXT</option><option>MX</option>
+    </select></label>
+    <label>Value<input name="value" required></label>
+  </template>
+  <template id="reserve">
+    <label>IP space<input name="where" required placeholder="practice"></label>
+    <label>Address<input name="value" required placeholder="192.0.2.18"></label>
+  </template>
+  <template id="block">
+    <label>IP space<input name="where" required placeholder="practice"></label>
+    <label>Address block with size<input name="value" required placeholder="198.51.100.0/24"></label>
   </template>
 </body>
 </html>

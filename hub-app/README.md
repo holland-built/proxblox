@@ -9,6 +9,8 @@ Sales engineers can build a demo in the Infoblox Portal, walk through it on a ca
 3. Choose a demo name and region. A server is optional. Choose **See the plan**, check the list and build. Use **Ask it now** to test DNS separately. If the server does not answer, check your VPN.
 4. Preview Clear before confirming. If a create got no reply, try Clear again later. Use **It was never made** only after checking the Portal. That choice drops an entry from the local record and cannot remove an object that appears later.
 
+Choose **Add one** to add a DNS record, reserve an IP inside a subnet or add an address block. Check the plan before choosing **Add**. To remove what a job added, choose **Undo**, review the items and confirm.
+
 ## Practice without an account
 
 With `HUB_DEMO=1`, all data is made up. The app uses a local Portal and answers DNS inside the container. Choose a server marked online with DNS. Try copying `example.com` to `copy.example.com` in the default view, or upload this CSV.
