@@ -168,7 +168,7 @@ def answers(c):
                 return "answered"
             at += 10 + size
     except (OSError, IndexError):
-        return "no answer from this laptop, maybe a VPN is needed"
+        return "no answer yet. A new demo can take 2 minutes to reach the server. After that, check your VPN"
     return "wrong answer"
 
 

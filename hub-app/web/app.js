@@ -389,7 +389,7 @@ function walkthrough(demo, row, ask, answer) {
         const [name, ip] = demo.names[0]
         const live = step('A live answer', name + ' gives ' + ip, 'I ask our lab server, and it knows the name.', 'ask')
         if (ask) {
-            const reply = element('p', answer?.text || 'No answer from this laptop. You may need a VPN.',
+            const reply = element('p', answer?.text || 'No answer yet. A new demo can take 2 minutes to reach the server. After that, check your VPN.',
                 answer?.state === 'ok' ? 'ok' : 'bad')
             live.append(reply)
             reply.tabIndex = -1
