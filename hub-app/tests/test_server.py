@@ -61,7 +61,7 @@ class Server(unittest.TestCase):
         self.request("/../server.py", status=404)
 
     def test_state(self):
-        self.assertEqual(self.request("/api/state")["account"], "Sample account")
+        self.assertEqual(self.request("/api/state")["account"], "Token Labs")
         with patch.dict(os.environ, STUB_ACCOUNT="acct-9"):    # a long id is never shown in place of a name
             state = self.request("/api/state")
             self.assertEqual((state["key"], state["account"]), ("ok", ""))

@@ -86,6 +86,8 @@ async function lines(path, body) {
                 if (!part.trim()) continue
                 const row = JSON.parse(part)
                 if (last) throw Error()
+                // Without a server the plan's last line is only advice for the command line.
+                if (row.step === 'prove' && row.state === 'skip') continue
                 if (row.done) last = row
                 else if (row.state !== 'start') rows.push(row)
                 if (row.text) progress.textContent = row.text
@@ -235,8 +237,7 @@ async function review(action, fields) {
     const title = document.title
     screen(clearing ? 'Review what will be removed' : 'Review the plan')
     const list = element('ul', '', 'items')
-    // Without a server the last line is only advice for the command line.
-    for (const row of rows) if (row.text && !(row.step === 'prove' && row.state === 'skip')) list.append(element('li', row.text))
+    for (const row of rows) if (row.text) list.append(element('li', row.text))
     const actions = element('div', '', 'actions')
     actions.append(button(action, async () => {
         screen('Working…')
@@ -263,12 +264,12 @@ async function review(action, fields) {
 }
 
 function portal(demo, kind, title) {
+    if (kind === 'dns') return element('p', 'In the Portal, open DNS and find ' + demo.zone, 'soft lookup')
     if (state.practice) {
         const disabled = element('button', 'Open in Portal')
         disabled.disabled = true
         return disabled
     }
-    if (kind === 'dns') return element('p', 'In the Portal, open DNS and find ' + demo.zone, 'soft lookup')
     const id = demo.links?.site?.split('/').pop()
     if (!id || !/^[a-zA-Z0-9-]+$/.test(id)) return element('p', 'In the Portal, find ' + demo.space, 'soft')
     const link = element('a', 'Open in Portal', 'link')
@@ -300,7 +301,7 @@ async function show(row, ask = false) {
         }
     }
     main.append(status)
-    if (state.practice) main.append(element('p', 'Practice. Open in Portal works with a real demo.', 'soft'))
+    if (state.practice) main.append(element('p', 'Practice. The Portal buttons work with a real demo.', 'soft'))
     for (const item of result.unconfirmed || []) {
         const note = element('div', '', 'actions')
         note.append(element('p', 'If you checked that ' + item.text + ' was never made, this removes only its entry from the list.'),
