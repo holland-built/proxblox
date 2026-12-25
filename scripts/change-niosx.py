@@ -632,10 +632,7 @@ def parse():
         s = job.add_parser("clear", help="remove what one run added, newest first")
         s.add_argument("--run", required=True, type=run_id)
         s.add_argument("--dry-run", action="store_true", help="show what would go, remove nothing")
-        if job is additions["lists"]:
-            s.set_defaults(forget=None)
-        else:
-            s.add_argument("--forget", metavar="MARK", help="drop the one object with this mark from the record, if it "
+        s.add_argument("--forget", metavar="MARK", help="drop the one object with this mark from the record, if it "
                            "cannot be found: only when you know its create never landed")
         s.add_argument("--ticket", type=ticket, help="ticket number, saved in the run record")
         job.add_parser("status", help="runs not cleared yet").add_argument("--run", type=run_id)

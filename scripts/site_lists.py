@@ -25,9 +25,9 @@ def domains(m, value):
 
 def find(m, name):
     # The Portal does not support filtering named lists by name.
-    rows = m.rows("website lists", URL, _fields="id,name,type,policies", _limit=1000)
+    rows = m.shared.every("website lists", URL, _fields="id,name,type,policies")
     found = [r for r in rows if r["name"].lower() == name.lower()]
-    if len(rows) >= 1000 or len(found) > 1:
+    if len(found) > 1:
         raise m.Stop("Cannot identify one list safely. Nothing was changed.")
     return str(found[0]["id"]) if found else ""
 
@@ -153,14 +153,26 @@ def clear(m, c):
     name = run["name"]
     if not name.startswith(m.shared.owner() + "-"):
         raise m.Stop("This list belongs to another owner.")
-    if c.forget:
-        raise m.Stop("List changes cannot be forgotten by tag.")
+    if c.forget and (c.forget != run["run"] or not run["made"] or run["made"][0]["confirmed"]):
+        raise m.Stop("No unconfirmed list change has that mark.")
     if run["made"]:
         entry, = run["made"]
         oid = entry["id"] or find(m, name)
         row = read(m, oid, name) if oid else None
+        if c.forget:
+            if row and (run["created_list"] or row.get("description") != entry["description"]
+                        or marker(run) in contents(m, row).values()):
+                raise m.Stop("Cannot rule out this change. The run was kept.")
+            if not c.dry_run:
+                run.update(made=[], status="cleared", clear_ticket=c.ticket or "")
+                m.save(run)
+            m.say("list", "skip" if c.dry_run else "ok",
+                  ("Would forget" if c.dry_run else "Forgot") + " the unconfirmed change. No list was changed.")
+            return True, c.run
+        missing = ("The change was not confirmed. Check again later. Only if you know it never landed, "
+                   "repeat clear with --forget " + run["run"])
         if not row and not entry["confirmed"]:
-            raise m.Stop("The change was not confirmed. Check again later.")
+            raise m.Stop(missing)
         if row:
             if row.get("description") != entry["description"]:
                 raise m.Stop("The list's ownership changed. It was left alone.")
@@ -169,12 +181,12 @@ def clear(m, c):
             have = contents(m, row)
             remove = [d for d in entry["added"] if have.get(d) == marker(run)]
             if run["created_list"]:
-                if set(have) != set(remove) or row.get("policies"):
+                if set(have) != set(remove) or row.get("policies") != []:
                     raise m.Stop("The list has other entries or linked policies. It was left alone.")
                 text = "list " + name
             else:
                 if not remove and not entry["confirmed"]:
-                    raise m.Stop("The additions were not confirmed. Check again later.")
+                    raise m.Stop(missing)
                 text = "%d domains from %s" % (len(remove), name)
             if c.dry_run:
                 m.say("list", "skip", "Would remove " + text)

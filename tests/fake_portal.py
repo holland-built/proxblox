@@ -61,14 +61,15 @@ elif path.startswith("/api/atcfw/v1/named_lists"):
     payload = json.loads(args[args.index("-d") + 1]) if "-d" in args else {}
     if method == "GET" and not oid:
         start = int(query.get("_offset", 0))
-        body = {"results": list(lists.values())[start:start + int(query.get("_limit", 1000))]}
+        limit = min(int(query.get("_limit", 1000)), int(env("STUB_PAGE_CAP", 1000)))
+        body = {"results": list(lists.values())[start:start + limit]}
     elif method == "POST" and not oid:
         if any(row["name"] == payload["name"] for row in lists.values()):
             code = 409
         else:
             st["n"] += 1
             oid = str(st["n"])
-            lists[oid] = dict(payload, id=st["n"])
+            lists[oid] = dict(payload, id=st["n"], policies=[])
             code, body = 201, {"results": {"id": st["n"]}}
     elif oid not in lists:
         code = 404

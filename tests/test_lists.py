@@ -108,6 +108,7 @@ def interrupted(ws):
     run = call(ws, "apply", *ARGS, FIRST, "--check", check, ok=False,
                STUB_PORTAL_FAIL="lost POST /api/atcfw/v1/named_lists")["run"]
     same(current(ws), ["one.example.com"], "write landed")
+    call(ws, "clear", "--run", run, "--forget", run, ok=False)
     call(ws, "clear", "--run", run)
     same(portal(ws, "lists"), {}, "recovered by marker")
 
@@ -120,6 +121,35 @@ def changed(ws):
     call(ws, "clear", "--run", second)
     call(ws, "clear", "--run", first, ok=False)
     same(current(ws), ["one.example.com", "two.example.com"], "replacement retained")
+
+
+@test("a shorter first page cannot hide a foreign list")
+def paged(ws):
+    create(ws)
+    alter(ws, lambda rows: rows.update({"2": dict(id=2, name="tester-other", type="custom_list")}))
+    call(ws, "plan", *ARGS, FIRST, "--name", "other", STUB_PAGE_CAP="1", ok=False)
+
+
+@test("missing policy information or a linked policy prevents deletion")
+def policies(ws):
+    first = create(ws)
+    alter(ws, lambda rows: next(iter(rows.values())).pop("policies"))
+    call(ws, "clear", "--run", first, ok=False)
+    alter(ws, lambda rows: next(iter(rows.values())).update(policies=[1]))
+    call(ws, "clear", "--run", first, ok=False)
+    same(current(ws), ["one.example.com"], "retained")
+
+
+@test("forget only drops an unconfirmed list change that could not be found")
+def forget(ws):
+    check = call(ws, "plan", *ARGS, FIRST)["check"]
+    run = call(ws, "apply", *ARGS, FIRST, "--check", check, ok=False,
+               STUB_PORTAL_FAIL="500 POST /api/atcfw/v1/named_lists")["run"]
+    call(ws, "clear", "--run", run, ok=False)
+    call(ws, "clear", "--run", run, "--forget", run, "--dry-run")
+    same(len(states(ws, "lists")), 1, "dry run")
+    call(ws, "clear", "--run", run, "--forget", run)
+    same(states(ws, "lists"), [], "forgotten")
 
 
 sys.exit(report())
