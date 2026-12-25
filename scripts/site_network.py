@@ -155,6 +155,8 @@ def compare(api, c):
     else:
         zone = zones[0]
         check_tags(fqdn, zone)
+        if zone.get("disabled"):
+            findings.append("Disabled DNS zone %s." % fqdn)
         if zone.get("primary_type") != "cloud":
             findings.append("Changed DNS zone %s. Expected a primary cloud zone." % fqdn)
         names = {name: str(block[10 + i]) for i, name in enumerate(template["names"])}

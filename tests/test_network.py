@@ -94,6 +94,16 @@ def _(ws):
     same(sent(ws, "DELETE"), [], "protected subnet")
 
 
+@test("a separate DHCP reservation also protects a subnet")
+def _(ws):
+    seed(ws, THERE)
+    same(niosx(ws, "network", "apply", *SUBNET, "--check", plan(ws, SUBNET))[0], 0, "subnet")
+    portal(ws, add={"dhcp/fixed_address/1": dict(ip_space=SPACE, address="192.0.2.22")})
+    rc, out = niosx(ws, "network", "clear", "--run", record(ws)["run"])
+    assert rc != 0 and "192.0.2.22" in out
+    same(sent(ws, "DELETE"), [], "protected subnet")
+
+
 @test("a failed range leaves a partial network run that can be cleared")
 def _(ws):
     seed(ws, THERE)
@@ -133,6 +143,9 @@ def _(ws):
     rc, out = compare()
     same(rc, 0, out)
     assert "matches the West template" in json_lines(out, True)[0][0]["text"]
+    live[zone]["disabled"] = True
+    seed(ws, live)
+    assert "Disabled DNS zone lab.example.com" in compare()[1]
     live["dns/record/11"]["rdata"]["address"] = "192.0.2.90"
     live.pop("dns/record/10")
     live["ipam/subnet/300"] = dict(space=SPACE, address="192.0.2.128", cidr=25)

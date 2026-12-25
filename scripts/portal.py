@@ -4,7 +4,7 @@ clear by recorded id, status, and the final JSON line.
 Each object goes into the run record before its create is sent, under a tag only that object carries, and
 its id is filled in when the Portal answers. Clear deletes by recorded id, newest first.
 """
-import argparse, fcntl, functools, hashlib, json, os, re, signal, subprocess, sys, tempfile
+import argparse, fcntl, functools, hashlib, ipaddress, json, os, re, signal, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV = os.environ.get
@@ -208,6 +208,12 @@ def strangers(obj, oid, ours, found):
     SOA and NS the Portal made itself (source SYSTEM only): nothing else, whenever it was added."""
     inside = [r for child, field in INSIDE.get(obj["kind"], [])
               for r in every("what is inside " + obj["text"], DDI + child, _filter='%s=="%s"' % (field, oid))]
+    if obj["kind"] == "ipam/subnet":
+        # Fixed DHCP reservations can exist independently of IPAM address entries.
+        network = ipaddress.ip_network((found["address"], int(found["cidr"])))
+        fixed = every("DHCP reservations", DDI + "dhcp/fixed_address",
+                      _filter='ip_space=="%s"' % found["space"], _fields="id,address,ip_space")
+        inside.extend(r for r in fixed if ipaddress.ip_address(r["address"]) in network)
     if obj["kind"] == "dns/auth_zone":      # and zones under it in its view
         name = (found.get("fqdn") or "").rstrip(".")
         if not name or not found.get("view"):
@@ -218,6 +224,7 @@ def strangers(obj, oid, ours, found):
 
     def own(r):     # the Portal marks the records a zone makes itself SYSTEM; nobody else can add one
         return not r.get("name_in_zone") and r.get("type") in ("SOA", "NS") and r.get("source") == ["SYSTEM"]
+
     def label(r):
         if obj["kind"] == "ipam/subnet":
             if r.get("start") and r.get("end"):
