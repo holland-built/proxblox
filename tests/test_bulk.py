@@ -317,6 +317,20 @@ def _(ws):
     add_then_clear(ws, WEB, "dns/record", {"name_in_zone": "web", "type": "A", "rdata": {"address": "192.0.2.21"}})
 
 
+@test("Undo finds a single addition by its tag when the create reply was lost")
+def _(ws):
+    seed(ws, dict(THERE))
+    check = json_lines(niosx(ws, "one", "plan", *WEB, "--json")[1], True)[1]["check"]
+    rc, out = niosx(ws, "one", "apply", *WEB, "--check", check, "--json",
+                    STUB_PORTAL_FAIL="lost POST /api/ddi/v1/dns/record")
+    run = json_lines(out, False)[1]["run"]
+    same((rc, made(ws), undo_list(ws)[0]["run"]), (1, [""], run), "unconfirmed addition")
+    rc, out = niosx(ws, "one", "clear", "--run", run, "--dry-run")
+    same((rc, out.count("Would remove"), sent(ws, "DELETE")), (0, 1, []), "preview by tag")
+    same(niosx(ws, "one", "clear", "--run", run)[0], 0, "undo")
+    same((portal(ws), undo_list(ws)), (THERE, []), "only original items remain")
+
+
 @test("one address inside a subnet can be reserved and undone")
 def _(ws):
     add_then_clear(ws, IP, "ipam/address", {"address": "198.51.100.10", "comment": "printer"})
