@@ -58,6 +58,28 @@ ready("two healthy hosts", TWO, setup=lambda w: built(w, second=True), rc=0,
       has=["tester-250-dns present", "tester-251-ntp present", "READY"], hasnt=["NOT READY"])
 ready("second host down", dict(TWO, STUB_QM_LIST="250 tester-250 running\n251 tester-251 stopped"),
       setup=lambda w: built(w, second=True), has=["qm start 251", "NOT READY: 1 to fix"])
+def left_off(value, second=True):
+    return lambda w: (built(w, second=second), open(w.config, "a").write('LEFT_OFF="%s"\n' % value))
+
+
+ONE_OFF = dict(TWO, STUB_QM_LIST="250 tester-250 running\n251 tester-251 stopped")
+ready("server left off on purpose is not a fault", ONE_OFF, setup=left_off("251"), rc=0,
+      has=["OFF   tester-251 VM 251", "tester-250-dns present", "READY"],
+      hasnt=["NOT READY", "qm start", "tester-251-ntp", "Portal only"])
+ready("every server left off", dict(STUB_QM_STATUS="stopped"), setup=left_off("9 250", False), rc=0,
+      has=["OFF   tester-250 VM 250", "READY (Portal only"], hasnt=["NOT READY", "qm start"])
+ready("rejected key still blocks when every server is off", dict(STUB_QM_STATUS="stopped", STUB_HTTP="401"),
+      setup=left_off("250", False), has=["Portal rejected", "NOT READY: 1 to fix"])
+ready("asking for a left-off server still checks it", ONE_OFF, setup=left_off("251"), args=("251",),
+      has=["qm start 251", "tester-251-ntp present"], hasnt=["OFF "])
+ready("left off but running is checked", TWO, setup=left_off("251"), rc=0,
+      has=["tester-251 VM 251 running", "tester-251-ntp present"], hasnt=["OFF "])
+ready("left off never matches part of an ID", ONE_OFF, setup=left_off("25 2510"),
+      has=["qm start 251"], hasnt=["OFF "])
+ready("left-off server with Proxmox unreachable", dict(TWO, STUB_SSH_FAIL="1"), setup=left_off("251"),
+      has=["Proxmox checks skipped", "tester-251-ntp present"], hasnt=["OFF "])
+ready("left-off list that is not VM IDs", ONE_OFF, setup=left_off("tester-251"),
+      has=["Invalid config.env LEFT_OFF", "qm start 251"])
 ready("two VMs share a name", dict(STUB_QM_LIST="300 tester-250 running\n250 tester-250 stopped"),
       has=["more than one VM"], hasnt=["running"])
 ready("VM has another name", dict(STUB_QM_LIST="250 other-vm running"),

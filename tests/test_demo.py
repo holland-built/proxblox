@@ -179,6 +179,7 @@ def _(ws):
         steps, _ = json_lines(out, False)
         same((rc, steps[-1]["step"], steps[-1]["state"]), (1, "prove", "fail"), "after a failed query")
         assert "tester-250 at 127.0.0.1 did not answer for www.acme-%d.lab.example.com" % n in out, "no plain reason"
+        assert "./niosx ready 250" in out, "does not point at the server that failed"
     same(states(ws), [("partial", "Stopped part way, 8 left to clear")] * 3, "status")
 
 
@@ -193,6 +194,7 @@ def _(ws):
     rc, out = demo(ws, "build", *ARGS, "--vmid", "250", STUB_HOST_REGISTERED="1", STUB_NO_DNS="1")
     same((rc, made(ws)), (1, SITE[:2]), "after no DNS")
     assert "tester-250 is not running DNS" in out, "no plain reason"
+    assert "./niosx ready 250" in out, "does not point at the server that failed"
 
 
 @test("a failed step stops, and clear undoes what the record holds")

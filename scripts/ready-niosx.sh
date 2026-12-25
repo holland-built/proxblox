@@ -30,7 +30,7 @@ done
 
 pve_ok=1
 case "${PVE:-}" in ""|-*|*CHANGEME*|*[[:space:]]*|*@|@*) pve_ok=0 ;; esac
-if ! (niosx_check_no_cr PVE IMG POOL BRIDGE OWNER) 2>/dev/null; then
+if ! (niosx_check_no_cr PVE IMG POOL BRIDGE OWNER LEFT_OFF) 2>/dev/null; then
   fix "Invalid config.env line endings" "Save config.env with LF line endings."
 elif ! (niosx_check_owner "${OWNER:-}") 2>/dev/null; then
   fix "Invalid config.env OWNER" "Use your unique login or initials, 2 to 20 letters, digits or hyphens."
@@ -43,6 +43,10 @@ else
 fi
 if [ -f "${IMG:-}" ] && [ -r "$IMG" ]; then ok "Image (build only)"
 else echo "LOOK  Image missing (build only). Set IMG to your qcow2 file."; fi
+case "${LEFT_OFF:-}" in *[!0-9\ ]*)
+  fix "Invalid config.env LEFT_OFF" "List VM IDs with spaces between them, like LEFT_OFF=\"205 206\"."
+  LEFT_OFF="" ;;
+esac
 token_file=${NIOSX_TOKEN_FILE:-$HOME/.config/niosx/jointoken}
 token=${JOINTOKEN:-$(tr -d '\r\n' 2>/dev/null < "$token_file")}
 case "${token%$'\r'}" in
@@ -162,7 +166,18 @@ for s in json.load(sys.stdin).get("results") or []:
   done
 }
 
-one=${1:-}; vm_name=""
+# Off on purpose: listed in LEFT_OFF, and Proxmox says that one VM is stopped.
+# A running VM, or one named on the command line, still gets every check.
+skip_left_off() {
+  local row
+  [ -z "$one" ] && [ "$proxmox" = 1 ] || return 1
+  row=$(awk -v n="$name" '$2==n {print $1, $3}' <<< "$vms")
+  case "$row" in *$'\n'*) return 1 ;; *" stopped") ;; *) return 1 ;; esac
+  niosx_left_off "${row% *}" || return 1
+  printf 'OFF   %s VM %s left off on purpose, not checked\n' "$name" "${row% *}"
+}
+
+one=${1:-}; vm_name=""; checked=0
 if [ -n "$one" ] && [ "$proxmox" = 1 ]; then
   vm_name=$(awk -v id="$one" '$1==id {print $2}' <<< "$vms")
 fi
@@ -172,11 +187,17 @@ elif [ -z "$rows" ]; then
   else fix "nothing built yet: ./niosx deploy" "Run ./niosx deploy and choose services."; fi
 else
   while IFS='|' read -r name services; do
+    ! skip_left_off || continue
+    checked=$((checked+1))
     [ "$proxmox" = 0 ] || check_vm
     [ "$portal" = 0 ] || check_portal
   done <<< "$rows"
 fi
-if [ "$((count+unsure))" = 0 ]; then echo READY; exit 0; fi
+if [ "$((count+unsure))" = 0 ]; then
+  if [ "$checked" = 0 ]; then echo "READY (Portal only, every server is left off)"
+  else echo READY; fi
+  exit 0
+fi
 msg="NOT READY: $count to fix"
 [ "$unsure" = 0 ] || msg="$msg, $unsure could not be checked"
 echo "$msg"
