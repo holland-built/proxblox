@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""./niosx bulk against a pretend Portal. Run: python3 tests/test_bulk.py
+"""./niosx bulk, one and runs against a pretend Portal. Run: python3 tests/test_bulk.py
 
 The Portal holds zone example.com with www A 192.0.2.10, and IP space lab-space with the block
 198.51.100.0/25, the subnet 198.51.100.0/26 inside it and the reserved address 198.51.100.5. Files go in a temp changes/ folder.
 """
-import os, subprocess, sys
+import json, os, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness import REPO, report
@@ -261,6 +261,127 @@ def _(ws):
         json_lines(out, False)
         same((rc, bulk(ws, *args)[0]), (2, 2), "exit for %s" % (args,))
     same((calls(ws), runs(ws)), ([], []), "calls and records")
+
+
+def dns(name, kind, value):
+    return ("--kind", "record", "--where", "example.com", "--name", name, "--type", kind, "--value", value)
+
+
+WEB = dns("web", "A", "192.0.2.21")
+IP = ("--kind", "reserve", "--where", "lab-space", "--name", "printer", "--value", "198.51.100.10")
+BLOCK = ("--kind", "block", "--where", "lab-space", "--name", "branch", "--value", "198.51.100.128/25")
+
+
+def checked_add(ws, args, job="one", action="apply"):
+    rc, out = niosx(ws, job, "plan", *args, "--json")
+    same(rc, 0, "plan")
+    steps, last = json_lines(out, True)
+    if job == "one":
+        same(len([s for s in steps if s["state"] == "ok"]), 1, "one planned addition")
+    rc, out = niosx(ws, job, action, *args, "--check", last["check"], "--ticket", "CHG-4", "--json")
+    same(rc, 0, action)
+    return json_lines(out, True)[1]["run"]
+
+
+def undo_list(ws):
+    before = calls(ws)
+    rc, out = niosx(ws, "runs", "--json")
+    same(rc, 0, "runs")
+    same(calls(ws), before, "no Portal calls to list runs")
+    *items, last = [json.loads(line) for line in out.splitlines()]
+    same(last, {"done": True, "ok": True, "run": ""}, "runs final line")
+    for row in items:
+        same(sorted(row), ["job", "made", "run", "what", "when"], "runs fields")
+        assert row["when"] and row["what"], "missing date or description"
+    return items
+
+
+def add_then_clear(ws, args, kind, fields):
+    seed(ws, dict(THERE))
+    run = checked_add(ws, args)
+    same(sent(ws, "POST"), [kind], "one create")
+    obj = portal(ws)[made(ws)[0]]
+    same({k: obj[k] for k in fields}, fields, "added values")
+    same((obj["tags"]["change_ref"], obj["tags"]["niosx_change"]), ("CHG-4", record(ws)["made"][0]["mark"]), "tags")
+    same(states(ws, "one"), [("built", "Built, 1 to clear")], "one status")
+    same(states(ws, "bulk"), [], "bulk status")
+    same([r["run"] for r in undo_list(ws)], [run], "available to undo")
+    rc, out = niosx(ws, "one", "clear", "--run", run, "--dry-run")
+    same((rc, out.count("Would remove"), sent(ws, "DELETE")), (0, 1, []), "preview")
+    same(niosx(ws, "one", "clear", "--run", run)[0], 0, "clear")
+    same((portal(ws), states(ws, "one"), undo_list(ws)), (THERE, [], []), "only the original items remain")
+
+
+@test("one DNS record can be planned, added and undone without a file")
+def _(ws):
+    add_then_clear(ws, WEB, "dns/record", {"name_in_zone": "web", "type": "A", "rdata": {"address": "192.0.2.21"}})
+
+
+@test("one address inside a subnet can be reserved and undone")
+def _(ws):
+    add_then_clear(ws, IP, "ipam/address", {"address": "198.51.100.10", "comment": "printer"})
+
+
+@test("one address block can be added and undone")
+def _(ws):
+    add_then_clear(ws, BLOCK, "ipam/address_block", {"address": "198.51.100.128", "cidr": 25, "name": "branch"})
+
+
+@test("one refuses a reservation outside any subnet, duplicate records, CNAME conflicts and invalid MX preferences")
+def _(ws):
+    seed(ws, dict(THERE))
+    for args, why in ((IP[:-1] + ("198.51.100.100",), "in no network (subnet)"),
+                      (dns("www", "A", "192.0.2.10"), "already there"),
+                      (dns("www", "CNAME", "web.example.com."), "already has A"),
+                      (dns("@", "MX", "65536 mail.example.com."), "not a valid MX value")):
+        rc, out = niosx(ws, "one", "plan", *args, "--json")
+        steps, last = json_lines(out, False)
+        same((rc, "check" in last, any(why in t for t in texts(steps))), (1, False, True), why)
+    same((sent(ws, "POST"), runs(ws)), ([], []), "nothing added")
+
+
+@test("one needs a check for the same addition")
+def _(ws):
+    seed(ws, dict(THERE))
+    same(niosx(ws, "one", "apply", *WEB)[0], 2, "missing check")
+    check = json_lines(niosx(ws, "one", "plan", *WEB, "--json")[1], True)[1]["check"]
+    rc, out = niosx(ws, "one", "apply", *dns("web", "A", "192.0.2.22"), "--check", check)
+    same((rc, sent(ws, "POST")), (1, []), "changed value")
+
+
+@test("runs lists all four jobs newest first, with descriptions and remaining counts")
+def _(ws):
+    setup(ws)
+    rc, out = niosx(ws, "demo", "build", "--name", "example", "--region", "Americas", "--json", NIOSX_DEMO_WAIT="0")
+    same(rc, 0, "demo")
+    demo = json_lines(out, True)[1]["run"]
+    zone = checked_add(ws, ("--zone", "example.com", "--to-zone", "copy.example.com"), "zone", "copy")
+    rc, out = apply(ws)
+    same(rc, 0, "bulk")
+    many = json_lines(out, True)[1]["run"]
+    one = checked_add(ws, WEB)
+    rows = undo_list(ws)
+    same([r["when"] for r in rows], sorted((r["when"] for r in rows), reverse=True), "newest first")
+    same({r["job"]: (r["run"], r["made"]) for r in rows},
+         {"demo": (demo, 8), "zone": (zone, 2), "bulk": (many, 5), "one": (one, 1)}, "run ids and counts")
+    what = {r["job"]: r["what"] for r in rows}
+    same((what["demo"], what["bulk"], what["one"]), ("example", "new.csv", "A record web.example.com"), "descriptions")
+    assert what["zone"].lower().startswith("copy of example.com"), what["zone"]
+
+
+@test("runs keeps older demos visible when another record cannot be read")
+def _(ws):
+    folder = os.path.join(ws.dir, "runs")
+    os.makedirs(folder, exist_ok=True)
+    run = "example-20251201-123456-abcd"
+    with open(os.path.join(folder, run + ".json"), "w") as f:
+        json.dump(dict(run=run, account="example", name="example", made=[], status="partial"), f)
+    with open(os.path.join(folder, "broken.json"), "w") as f:
+        f.write("{")
+    rc, out = niosx(ws, "runs", "--json")
+    row, last = map(json.loads, out.splitlines())
+    same((rc, row["run"], row["when"]), (0, run, "2025-12-01 12:34:56"), "older demo")
+    assert "incomplete" in last["text"]
 
 
 sys.exit(report())
