@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
-name=proxblox-hubapp-smoke-$$
+name=proxblox-hubapp-smoke-$$-$RANDOM
 volume=$name-data
 container=
 cleanup() {
@@ -37,7 +37,9 @@ for arch in arm64 amd64; do
   echo " $arch started without a key and returned setup help"
   docker cp "$container:/app" "$work/image-$arch"
   docker logs "$container" > "$work/$arch.log" 2>&1
-  docker history --no-trunc "$image-$arch" > "$work/$arch.history"
+  # The pinned Python base publishes its signing fingerprint as a 40-digit ENV GPG_KEY.
+  docker history --no-trunc --format '{{.CreatedBy}}' "$image-$arch" |
+    sed -E 's/^ENV GPG_KEY=[A-F0-9]{40}$/Python signing fingerprint/' > "$work/$arch.history"
   remove
 done
 echo '2 not tried in a browser. Health, page and missing key API passed'
@@ -78,8 +80,12 @@ remove
 echo '6, 7 do not apply. First version'
 echo '8 not tried here. Run the browser suite separately'
 if command -v gitleaks >/dev/null; then
-  gitleaks dir --redact --no-banner "$work" --max-target-megabytes 5
-  if grep -ERi '([[:alnum:]]+@[^ ]+\.(com|org)|BEGIN .*PRIVATE KEY|https?://(192\.168\.|10\.))' image-* ./*.log; then
+  # Scan the extracted application of both images, not two opaque tar archives.
+  mkdir "$work/scan"
+  mv hub-app/dist "$work/archives"
+  mv hub-app scripts niosx image-* ./*.history ./*.log "$work/scan/"
+  gitleaks dir --redact --no-banner "$work/scan"
+  if grep -ERi '([[:alnum:]]+@[^ ]+\.(com|org)|BEGIN .*PRIVATE KEY|https?://(192\.168\.|10\.))' scan/image-* scan/*.log; then
     echo '9 failed. Review the suspected private data'
     exit 1
   fi
