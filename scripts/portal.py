@@ -103,6 +103,10 @@ def read_key(mounted):
 
 def call(method, path, body=None, *, credential=None, **query):
     """One Portal call: the code and the text of the answer. The key goes in on stdin, never on the command line."""
+    if ENV("HUB_DEMO") == "1":
+        import practice
+        code, data = practice.request(method, path, body, query)
+        return code, json.dumps(data)
     cmd = ["curl", "-q", "-s", "-K", "-", "--connect-timeout", "5", "--max-time", "30", "-w", "\n%{http_code}"]
     if method != "GET":
         cmd += ["-X", method]

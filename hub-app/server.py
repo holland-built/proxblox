@@ -155,6 +155,8 @@ class Hub(ThreadingHTTPServer):
         self.env = dict(os.environ, NIOSX_CONFIG=str(self.config), NIOSX_KEY_FILE=str(self.key),
                         NIOSX_RUNS_DIR=str(root / "runs"), NIOSX_CHANGES_DIR=str(self.changes),
                         NIOSX_HOSTS_JSON=str(root / "hosts.json"))
+        if self.practice:
+            self.env["PYTHONPATH"] = str(APP)
         save(root / "version", VERSION + "\n")
         super().__init__(address, Handler)
 
@@ -164,6 +166,8 @@ class Hub(ThreadingHTTPServer):
         return ""
 
     def credential(self):
+        if self.practice:
+            return ""
         try:
             return portal.read_key(self.key)
         except portal.Stop:
@@ -172,7 +176,9 @@ class Hub(ThreadingHTTPServer):
     def state(self):
         key, account, help_text = "missing", "", HELP
         value = self.credential()
-        if value:
+        if self.practice:
+            key, account, help_text = "ok", "Practice", ""
+        elif value:
             code, response = portal.call("GET", "/v2/current_user", credential=value)
             try:
                 account = json.loads(response)["result"]["account_id"]
@@ -292,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_line(dict(done=True, ok=True))
             args, preview, write = command(action, body, hub.files())
             key = hub.credential()
-            if (preview or write) and not key:
+            if (preview or write) and not key and not hub.practice:
                 return self.error(400, HELP)
             digest = hashlib.sha256(key.encode()).hexdigest()
             fields = {k: v for k, v in body.items() if k != "confirm" and (action != "clear" or k != "dry_run")}

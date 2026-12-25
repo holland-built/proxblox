@@ -149,7 +149,11 @@ def answers(c):
     try:
         with socket.socket(socket.AF_INET6 if ":" in c.ip else socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.settimeout(3)
-            s.connect((c.ip, DNS_PORT))
+            if ENV("HUB_DEMO") == "1":
+                import practice
+                s.connect(practice.resolver(c.ip))
+            else:
+                s.connect((c.ip, DNS_PORT))
             s.send(ident + b"\0\0\0\1\0\0\0\0\0\0" + question)   # flags all off: no recursion
             reply = s.recv(512)
         if reply[:2] != ident or reply[3] & 15 or not reply[2] & 4:    # not ours, refused, or not its own zone

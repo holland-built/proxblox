@@ -1,0 +1,106 @@
+"""A private practice account. One CLI job at a time, each change saved before its reply."""
+import json, os, re, socket, threading, uuid
+from pathlib import Path
+
+CONFIG = Path(os.environ["NIOSX_CONFIG"])
+STORE = CONFIG.with_name("portal.json")
+VIEW = "dns/view/default"
+SPACE = "ipam/ip_space/practice"
+ZONE = "dns/auth_zone/example"
+objects = json.loads(STORE.read_text()) if STORE.exists() else {
+    VIEW: dict(name="default"),
+    "dns/view/lab": dict(name="lab"),
+    SPACE: dict(name="practice"),
+    "ipam/subnet/example": dict(space=SPACE, address="192.0.2.0", cidr=24),
+    ZONE: dict(fqdn="example.com", view=VIEW, primary_type="cloud"),
+    "dns/record/web": dict(zone=ZONE, name_in_zone="www", type="A", rdata=dict(address="192.0.2.10")),
+    "dns/record/mail": dict(zone=ZONE, name_in_zone="mail", type="A", rdata=dict(address="192.0.2.11")),
+}
+
+
+def inventory(kind):
+    if kind in ("detail_hosts", "dns/host"):
+        owner = CONFIG.read_text().strip().partition("=")[2]
+        other = "another" if owner != "another" else "someone"
+        for i, prefix in enumerate((other, owner, owner + "-west", owner, owner)):
+            ip = "192.0.2.%d" % (30 + i)
+            if kind == "detail_hosts":
+                yield dict(id=str(i), display_name="%s-%d" % (prefix, 250 + i), ip_address=ip,
+                           composite_status="offline" if i == 3 else "online")
+            elif i != 4:
+                yield dict(id="dns/host/%d" % i, address=ip)
+    for oid, obj in sorted(objects.items()):
+        if oid.rpartition("/")[0] == kind:
+            yield dict(obj, id=oid)
+
+
+def request(method, path, body, query):
+    if path == "/v2/current_user":
+        return 200, {"result": {"account_id": "Practice"}}
+    kind = "detail_hosts" if path == "/api/infra/v1/detail_hosts" else path.removeprefix("/api/ddi/v1/")
+    if method == "GET":
+        if kind.count("/") == 2:
+            return (200, {"result": dict(objects[kind], id=kind)}) if kind in objects else (404, {})
+        tag = "_tfilter" in query
+        expression = query.get("_tfilter") or query.get("_filter", "")
+        terms = re.findall(r'(\w+)(==|~)"([^"]*)"', expression)
+        if expression and not terms:
+            return 400, {}
+        rows = []
+        for obj in inventory(kind):
+            fields = obj.get("tags", {}) if tag else obj
+            if all(fields.get(k) == v if op == "==" else v in fields.get(k, "") for k, op, v in terms):
+                rows.append(obj)
+        start = int(query.get("_offset", 0))
+        limit = min(2, int(query["_limit"])) if "_limit" in query else 1000
+        return 200, {"results": rows[start:start + limit]}
+    if method == "POST":
+        oid = kind + "/" + str(uuid.uuid4())
+        objects[oid] = body
+        if kind == "dns/auth_zone":
+            for t in ("NS", "SOA"):
+                objects["dns/record/" + str(uuid.uuid4())] = dict(zone=oid, name_in_zone="", type=t, source=["SYSTEM"])
+        result = 201, {"result": {"id": oid}}
+    elif method == "DELETE":
+        if kind not in objects:
+            return 404, {}
+        del objects[kind]
+        for oid, record in list(objects.items()):
+            if record.get("zone") == kind and record.get("source") == ["SYSTEM"]:
+                del objects[oid]
+        result = 204, {}
+    else:
+        return 405, {}
+    tmp = STORE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(objects))
+    tmp.replace(STORE)
+    return result
+
+
+def resolver(ip):
+    """One UDP question on loopback. Only records on this simulated secondary can answer."""
+    host = next((h["id"] for h in inventory("dns/host") if h["address"] == ip), None)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.settimeout(4)
+
+    def answer():
+        with sock:
+            try:
+                q, peer = sock.recvfrom(512)
+            except OSError:
+                return
+            for r in inventory("dns/record"):
+                zone = objects[r["zone"]]
+                if r["type"] != "A" or {"host": host} not in zone.get("internal_secondaries", []):
+                    continue
+                name = r["name_in_zone"] + "." + zone["fqdn"]
+                wire = b"".join(bytes([len(p)]) + p.encode() for p in name.split("."))
+                if q[12:] == wire + b"\0\0\1\0\1":
+                    sock.sendto(q[:2] + b"\x84\0\0\1\0\1\0\0\0\0" + q[12:] +
+                                b"\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4" + socket.inet_aton(r["rdata"]["address"]), peer)
+                    return
+            sock.sendto(q[:2] + b"\x84\3" + q[4:], peer)
+
+    threading.Thread(target=answer, daemon=True).start()
+    return sock.getsockname()

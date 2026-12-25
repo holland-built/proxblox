@@ -13,11 +13,13 @@ SAME = {"Sec-Fetch-Site": "same-origin", "Content-Type": "application/json"}
 
 
 class Server(unittest.TestCase):
+    practice = False
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         folder = Path(tmp.name)
-        env = patch.dict(os.environ, STUB_PORTAL="1", HUB_DEMO="0", STUB_LOG=str(folder / "stub.log"),
+        env = patch.dict(os.environ, STUB_PORTAL="1", HUB_DEMO="1" if self.practice else "0", STUB_LOG=str(folder / "stub.log"),
                          PATH=STUBS + os.pathsep + os.environ["PATH"])
         env.start()
         self.addCleanup(env.stop)
@@ -41,6 +43,7 @@ class Server(unittest.TestCase):
         self.assertEqual(response.status, status, data)
         self.assertIn("default-src 'none'", response.getheader("Content-Security-Policy"))
         lines = [json.loads(line) for line in data.splitlines()]
+        self.lines = lines
         if status >= 400:
             self.assertTrue(lines[-1]["error"])
         return lines[-1]
@@ -111,6 +114,52 @@ class Server(unittest.TestCase):
         for bad in (dict(dns=1), dict(ready="yes"), dict(demo={"names": [42]}),
                     dict(unconfirmed=[{"mark": "x", "text": []}])):
             self.assertIsNone(server.plain(json.dumps(bad)))
+
+
+class Practice(unittest.TestCase):
+    practice = True
+    setUp = Server.setUp
+    request = Server.request
+
+    def test_practice(self):
+        state = self.request("/api/state")
+        self.assertEqual((state["practice"], state["key"]), (True, "ok"))
+        self.assertFalse((self.root / "config.env").exists())
+        self.request("owner", dict(owner="alex"))
+        self.assertTrue(self.request("servers", {})["ok"])
+        servers = self.lines[:-1]
+        self.assertEqual(len(servers), 3)
+        self.assertTrue(all(h["server"].startswith("alex-") for h in servers))
+        self.assertTrue(any(h["state"] == "offline" for h in servers))
+        self.assertTrue(any(not h["dns"] for h in servers))
+        live = next(h for h in servers if h["dns"] and h["state"] == "online")
+        def start(fields):
+            plan = self.request("plan", fields)
+            self.assertTrue(plan["ok"], self.lines)
+            self.assertNotIn("check", plan)
+            last = self.request("start", dict(fields, confirm=plan["confirm"]))
+            self.assertTrue(last["ok"], self.lines)
+            return last["run"]
+        demo = start(dict(DEMO, server=live["server"]))
+        self.assertTrue(self.request("check", dict(run=demo, ask=True))["ready"], self.lines)
+        self.assertIn("answered", self.lines[-2]["text"])
+        self.assertFalse(self.request("plan", DEMO)["ok"])
+        zone = start(dict(job="zone", zone="sample.lab.example.com", to_zone="copy.example.com"))
+        self.request("files", dict(name="items.csv", text="kind,where,name,type,value\n"
+                                   "record,copy.example.com,extra,A,192.0.2.8\n"
+                                   "block,practice,west,,198.51.100.0/24\n"
+                                   "reserve,practice,desk,,192.0.2.6\n"))
+        bulk = start(dict(job="bulk", file="items.csv"))
+        self.assertFalse(self.request("clear", dict(job="zone", run=zone))["ok"])
+        for job, run in (("bulk", bulk), ("zone", zone), ("demo", demo)):
+            what = dict(job=job, run=run)
+            preview = self.request("clear", what)
+            self.assertTrue(preview["ok"], self.lines)
+            self.assertTrue(self.request("clear", dict(what, dry_run=False, confirm=preview["confirm"]))["ok"])
+            self.request("runs", dict(job=job))
+            self.assertEqual(len(self.lines), 1)
+        self.assertFalse(Path(os.environ["STUB_LOG"]).exists(), "Practice used curl")
+        self.assertEqual(list(self.root.iterdir()), [self.root / "practice"])
 
 
 if __name__ == "__main__":
