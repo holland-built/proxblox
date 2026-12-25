@@ -1,5 +1,5 @@
 """Exercise the real HTTP handler and CLI, only the Portal is a stub."""
-import http.client, json, os, sys, tempfile, threading, unittest
+import http.client, json, os, sys, tempfile, threading, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -103,6 +103,28 @@ class Server(unittest.TestCase):
         self.request("clear", dict(clear, forget=run + "-2"), 409)
         clear.update(confirm=self.request("clear", dict(run=run))["confirm"])
         self.assertTrue(self.request("clear", clear)["ok"])
+
+    def test_stop_during_create(self):
+        self.request("owner", dict(owner="alex"))
+        start = dict(DEMO, confirm=self.request("plan", DEMO)["confirm"])
+        self.http.env["STUB_SLOW_POST"] = "1"
+        thread = threading.Thread(target=self.request, args=("start", start))
+        thread.start()
+        try:
+            for _ in range(300):
+                records = list((self.root / "runs").glob("*.json"))
+                if records and json.loads(records[0].read_text())["made"]:
+                    break
+                time.sleep(.01)
+            else:
+                self.fail("First create did not start")
+            self.http.process.terminate()
+        finally:
+            thread.join(10)
+        run = json.loads(records[0].read_text())
+        self.assertEqual(len(run["made"]), 1)
+        self.assertTrue(run["made"][0]["id"])
+        self.assertTrue(self.request("clear", dict(run=run["run"]))["ok"])
 
     def test_lines(self):
         long = "long-name" * 8

@@ -4,7 +4,7 @@ clear by recorded id, status, and the final JSON line.
 Each object goes into the run record before its create is sent, under a tag only that object carries, and
 its id is filled in when the Portal answers. Clear deletes by recorded id, newest first.
 """
-import argparse, fcntl, functools, hashlib, json, os, re, subprocess, sys, tempfile
+import argparse, fcntl, functools, hashlib, json, os, re, signal, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV = os.environ.get
@@ -56,11 +56,18 @@ def lock():
 
 
 def save(run):
+    # A Hub stop can wait for this one create. Keep its answer before exiting so clear has the id.
+    building = ENV("NIOSX_KEY_HASH") and run["status"] == "building"
+    pending = building and run["made"] and not run["made"][-1]["id"]
+    if pending:
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     try:
         fd, tmp = tempfile.mkstemp(dir=RUNS)             # its own temp file, private to this user
         with os.fdopen(fd, "w") as f:
             json.dump(run, f, indent=2)
         os.replace(tmp, os.path.join(RUNS, run["run"] + ".json"))
+        if building and not pending:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
     except OSError as e:
         raise Stop("Could not write the run record (%s), so nothing more was made." % e.strerror)
 

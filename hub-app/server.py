@@ -379,9 +379,11 @@ if __name__ == "__main__":
         process = http.process
         if process and process.poll() is None:
             try:
-                os.killpg(process.pid, signal.SIGTERM)
+                process.terminate()
                 process.wait(timeout=5)
-            except (ProcessLookupError, subprocess.TimeoutExpired):
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
                 pass
         sys.exit(0)
 

@@ -79,6 +79,9 @@ elif method == "GET" and path.startswith(DDI) and terms:
     found = found[start:start + min(int(query.get("_limit", 10**9)), int(env("STUB_PAGE_CAP", 10**9)))]
     body = {"results": found} if found else {}
 elif method == "POST":
+    if env("STUB_SLOW_POST"):
+        import time
+        time.sleep(.5)
     made = json.loads(args[args.index("-d") + 1])
     # was this object already in the run record when its create arrived?
     runs = env("NIOSX_RUNS_DIR")
