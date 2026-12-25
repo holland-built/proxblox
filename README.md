@@ -29,6 +29,9 @@ pick. It takes 5 to 10 minutes and you never log in to a console.
 | `./niosx bulk apply --file <name>.csv --check <sum>` | Add the rows the plan listed |
 | `./niosx one plan --kind record --where example.com --name web --type A --value 192.0.2.20` | Check one DNS record, reservation or address block without a CSV |
 | `./niosx one apply ... --check <sum>` | Add the item the plan listed |
+| `./niosx network plan --space lab --address 192.0.2.0/24 --name branch` | Check a subnet or address block |
+| `./niosx lists plan --name sites --action block --domains example.com` | Check domains to add to your own block or allow list |
+| `./niosx compare --space alex-branch [--template Europe] [--json]` | Show how a site differs from a regional demo template |
 | `./niosx runs --json` | List jobs you can undo, newest first |
 | `./niosx list` | Compare your VMs, the Portal and Terraform |
 | `./niosx check [vmid] [--finish]` | Pick up nodes you built with `--no-wait` |
@@ -250,8 +253,68 @@ fields with `apply` and the check printed by that plan within five minutes.
 
 `runs` reads local run records only. Each line gives the job, run ID,
 remaining count, time and description. A final line reports success or
-failure. Use the listed job (`demo`, `zone`, `bulk` or `one`) before
+failure. Use the listed job (`demo`, `zone`, `bulk`, `one`, `network` or `lists`) before
 `clear` and check the dry run first. Demos take no ticket.
+
+</details>
+
+<details>
+<summary><b>Create a network</b></summary>
+
+Use an existing IP space. The default is a subnet. Add `--kind block` for
+an address block instead. Only an IPv4 subnet can take a DHCP range.
+Repeat the planned fields within five minutes. Each check works once.
+
+```bash
+./niosx network plan --space lab --address 192.0.2.0/24 --name branch --range 192.0.2.10-192.0.2.40
+./niosx network apply --space lab --address 192.0.2.0/24 --name branch --range 192.0.2.10-192.0.2.40 --check <sum> --ticket CHG-1
+./niosx network status
+./niosx network clear --run <run-id> --dry-run
+./niosx network clear --run <run-id> --ticket CHG-1
+```
+
+Clear removes the range first. It leaves a network alone if it finds
+something inside that the run didn't add.
+
+</details>
+
+<details>
+<summary><b>Block or allow websites</b></summary>
+
+A DNS policy must use the list for the action to take effect. Proxblox
+only changes list entries. It leaves policies alone.
+
+Give a short name such as `sites`. Proxblox adds your `OWNER-` prefix.
+Use `block` or `allow` and up to 500 domains separated by spaces or commas.
+Repeat the same name and action to add more domains. You need the original
+local run record and the matching list in the same account.
+
+```bash
+./niosx lists plan --name sites --action block --domains example.com,shop.example.com
+./niosx lists apply --name sites --action block --domains example.com,shop.example.com --check <sum> --ticket CHG-1
+./niosx lists status
+./niosx lists clear --run <run-id> --dry-run
+./niosx lists clear --run <run-id> --ticket CHG-1
+```
+
+Use the check once within five minutes. Undo later additions first.
+Clear removes only entries still marked for that run. The creating run
+can remove the list only when there are no other entries or linked policies.
+
+</details>
+
+<details>
+<summary><b>Compare a site</b></summary>
+
+Use the IP space from a demo. Compare checks the address block, subnets,
+tags, DNS zone and records against `scripts/demo-template.json`. It reads
+the site without saving a plan or run. If the region is unclear, supply
+`Americas`, `Europe` or `"Asia Pacific"`.
+
+```bash
+./niosx compare --space alex-branch
+./niosx compare --space alex-branch --template Europe --json
+```
 
 </details>
 
