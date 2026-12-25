@@ -107,10 +107,10 @@ async function walk(page, keyboard) {
     }
     assert.equal(await page.locator('.walk li').count(), 5)
     const links = await page.getByRole('link', {name: /Open in Portal/}).evaluateAll(nodes => nodes.map(n => n.href))
-    assert.equal(links.length, 2)
-    assert.equal(links[0], links[1])
-    assert.match(links[0], /ip_space\/00000000-0000-4000-8000-000000000001$/)
-    await see(/In the Portal, open DNS/)
+    const uuid = '/00000000-0000-4000-8000-00000000000'
+    assert.deepEqual(links, ['perspective/ipam/address_space/ipam/ip_space' + uuid + 1,
+        'perspective/ipam/address_space/ipam/address_block' + uuid + 2, 'dns/views/object/dns/auth_zone' + uuid + 3,
+        'dns/views/object/dns/auth_zone' + uuid + 3].map(path => 'https://csp.infoblox.com/#/' + path))
     await activate('Check again')
     await see('Ready to show.')
     await activate('Ask it now')
@@ -147,7 +147,7 @@ async function walk(page, keyboard) {
     await open('practice')
     await see('Made-up data')
     assert.equal(await page.locator('main a').count(), 0)
-    assert.equal(await page.locator('main button:disabled').count(), 2)
+    assert.equal(await page.locator('main button:disabled').count(), 4)
     await activate('Servers')
     await see('Made-up data')
     await see('error')

@@ -79,7 +79,7 @@ HUB APP (hub-app/)
   talks to the Portal. Release: bump app.yaml, VERSION in server.py and CHANGELOG.md, commit,
   then hub-app/tests/smoke.sh. Browser checks: tests/page.mjs (mock) and tests/practice.mjs.
 - Not proven: a DNS answer from a running server in live mode, and an install through the Hub.
-- The DNS zone and names steps have no direct Portal link. The page says where to click.
+- Open in Portal was checked signed in on 2026-12-24: site, address block and DNS zone.
 
 CONVENTIONS
 - The repo is PUBLIC. No real IPs, MACs, tokens or pool ids in committed files.
