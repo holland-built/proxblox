@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Offline notes for a shared screen. No config, credentials or live queries.
+# Offline notes for a shared screen. No credentials or live queries. config.env
+# is optional and only says which servers are left off.
 set -eu
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=/dev/null
@@ -12,11 +13,21 @@ export NIOSX_DIE_CODE=2
 
 rows=$(niosx_inventory "${1:-}") || niosx_die "Cannot read niosx_hosts.json"
 rc=0
+if [ "$#" = 0 ]; then
+  CONFIG=${NIOSX_CONFIG:-$HERE/config.env}
+  # shellcheck source=/dev/null
+  [ ! -f "$CONFIG" ] || . "$CONFIG"
+fi
 if [ -z "$rows" ]; then
   if [ "$#" = 0 ]; then echo "nothing built yet"
   else echo "No saved host for VM $1"; rc=1; fi
 else
   while IFS='|' read -r name services; do
+    if [ "$#" = 0 ] && niosx_left_off "${name##*-}"; then
+      echo "Skipped $name: left off in config.env. To show it: ./niosx show ${name##*-}"
+      echo
+      continue
+    fi
     echo "$name"
     echo "  1. Open Proxmox. Search for $name. The VM should be running."
     echo "  2. Open the Portal > $HOSTS_MENU. Find $name marked online."

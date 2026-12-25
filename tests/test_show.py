@@ -25,4 +25,21 @@ show("unknown VM", ("999",), rc=1, has=["No saved host"], omit=["tester-250"])
 show("host with no services", setup=lambda w: json.dump({"tester-250": {"pool_id": "x", "services": []}},
      open(w.hosts_json, "w")), has=["reports its status"], omit=["3."])
 show("empty walk", setup=None, has=["nothing built yet"], omit=["Proxmox"])
+
+
+def left_off(value):
+    def setup(ws):
+        text = open(ws.config).read()
+        built(ws)
+        open(ws.config, "w").write(text + 'LEFT_OFF="%s"\n' % value)
+    return setup
+
+
+show("walk skips servers left off", setup=left_off("251"), has=["Search for tester-250", "Skipped tester-251"],
+     omit=["tester-251-dhcp"])
+show("walk with every server left off", setup=left_off("250 251"),
+     has=["Skipped tester-250", "Skipped tester-251"], omit=["Open Proxmox"])
+show("walk for a named left-off server", ("251",), setup=left_off("251"), has=["tester-251-dhcp"])
+show("a broken config does not stop a named walk", ("250",), setup=lambda w: (left_off("")(w),
+     open(w.config, "a").write("exit 9\n")), has=["tester-250-dns"])
 sys.exit(report())

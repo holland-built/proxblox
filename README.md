@@ -155,7 +155,10 @@ ssh jsmith@pve1 sudo -n whoami
 
 OK means the check passed. FIX tells you what to do. LOOK means the
 check could not confirm something, and blocks READY unless it says
-"build only". Services are checked as present, not as answering.
+"build only". Servers you switched off on purpose go in `LEFT_OFF` in
+`config.env`, like `LEFT_OFF="205 206"`. They show as OFF and do not block
+READY, unless you ask for one by its VMID. Services are checked as present,
+not as answering.
 Reading the Portal cannot confirm write access.
 
 Exit codes are 0 for READY, 1 for NOT READY and 2 for bad arguments or

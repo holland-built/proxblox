@@ -69,7 +69,7 @@ def zone_body(c):
             c.ip = None
         dns = rows("the server's DNS", DDI + "dns/host", _filter='address=="%s"' % c.ip) if c.ip else []
         if len(dns) != 1:
-            raise Stop("%s is not running DNS in the Portal. Check it with ./niosx ready." % c.server)
+            raise Stop("%s is not running DNS in the Portal. Check it with ./niosx ready %s." % (c.server, c.vmid))
         body["internal_secondaries"] = [{"host": dns[0]["id"]}]
     return body
 
@@ -165,8 +165,8 @@ def build(c):
             while not answers(c):
                 if time.time() >= end:
                     raise Stop("%s at %s did not answer for %s.%s from this machine. The names are in "
-                               "the Portal. Check the server with ./niosx ready."
-                               % (c.server, c.ip, c.names[0][0], c.zone))
+                               "the Portal. Check the server with ./niosx ready %s."
+                               % (c.server, c.ip, c.names[0][0], c.zone, c.vmid))
                 time.sleep(10)
             say(step, "ok", c.proof)
         run["status"] = "built"

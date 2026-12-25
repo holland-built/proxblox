@@ -21,9 +21,10 @@ CSP tenant, mostly network people rather than developers.
   ./niosx check [vmid] [--finish]    # ...then finish those later
 
 STATE ON 2026-12-21 (newer than anything below)
-- The saved Portal API key is rejected (HTTP 401). A new one is needed to build.
+- The Portal API key works again (read on 2026-12-24).
 - VMs 203, 207, 208 and 209 are leftovers from testing and are powered off.
-  The owner wants them left off. Next VMID is 214.
+  The owner wants them left off: LEFT_OFF in config.env lists them, so ready and
+  show skip them. Next VMID is 214.
 - New, both read-only: ./niosx ready (is the demo working?) and ./niosx show
   (where to click). ready ran live against the real lab and found the above. A
   full READY has only been seen in the stubbed tests.
@@ -31,15 +32,12 @@ STATE ON 2026-12-21 (newer than anything below)
 DONE AND VERIFIED LIVE
 - Full lifecycle twice: VM 202 (dns,dhcp) and VM 201 (dns,ntp), both built then
   torn down completely, with a second host provably untouched each time.
-- One host is currently live (see `./niosx list`) running DNS + DHCP. Leave it up.
-- Next VMID is 207 (never-reuse counter at /etc/niosx/last_vmid on the Proxmox host).
 - 2026-09-02: interactive path driven through a real pty at last (48 assertions in
   tests/), which turned up a command injection through the Name prompt: a name of
   x;reboot ran `reboot` as root on the Proxmox host. Fixed, plus --resume, live
   service validation, tenant-wide name check, enforced OWNER, and the teardown
   journal is finally read. See "Fixed on 2026-09-02" in docs/HANDOFF.md.
 - 2026-09-02: built VMs 207, 208 and 209 (dns), then added dhcp to all three.
-  Four hosts are live now: 203, 207, 208, 209, all dns+dhcp. Next VMID 210.
   `./niosx add` was merging-not-replacing only after a fix. Before it, adding
   dhcp would have destroyed each host's running dns on the next apply.
 - 2026-09-02: the whole lifecycle re-verified on the CURRENT code with VM 206:

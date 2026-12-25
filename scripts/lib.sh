@@ -132,6 +132,12 @@ except (OSError, ValueError, TypeError, KeyError, AttributeError):
 PY
 }
 
+# LEFT_OFF in config.env lists VM IDs that are switched off on purpose.
+niosx_left_off() {
+  case " ${LEFT_OFF:-} " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+
 # Feed the header on stdin. Reject config-file escapes and never put KEY
 # on curl's command line. Return the HTTP code on a separate last line.
 niosx_get() {
