@@ -5,7 +5,7 @@ Sales engineers can build a demo in the Infoblox Portal, walk through it on a ca
 ## First run
 
 1. Open Proxblox and enter your login or initials. Pick something unique in the shared account, 2 to 20 letters, digits or hyphens.
-2. For a real demo, give Holland Hub your own **Infoblox Portal API key** for Proxblox. The Hub mounts the key read-only at `/run/secrets/portal-key`. You can open the page without a key.
+2. For a real demo, save just your own **Infoblox Portal API key** in a plain text file named `.proxblox-key` in your home folder (on Windows, `%USERPROFILE%\.proxblox-key`), then open Holland Hub again. The Hub mounts the key read-only at `/run/secrets/portal-key`. You can open the page without a key.
 3. Choose a demo name and region. A server is optional. Choose **See the plan**, check the list and build. Use **Ask it now** to test DNS separately. A new demo can take 2 minutes to reach the server. If it still does not answer, check your VPN.
 4. Preview Clear before confirming. If a create got no reply, try Clear again later. Use **It was never made** only after checking the Portal. That choice drops an entry from the local record and cannot remove an object that appears later.
 

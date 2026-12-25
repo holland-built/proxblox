@@ -10,7 +10,7 @@ ROOT = APP.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import portal
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
          "/style.css": ("web/style.css", "text/css"), "/icon.svg": ("icon.svg", "image/svg+xml"),
          "/inter.woff2": ("web/inter.woff2", "font/woff2")}
@@ -23,7 +23,7 @@ RUN = r"[a-z0-9-]{1,80}"
 VERB = {"demo": "build", "bulk": "apply", "zone": "copy", "one": "apply", "network": "apply", "lists": "apply"}
 SPACE = r'[^"\\\x00-\x1f]{1,253}'
 REGION = "Americas|Europe|Asia Pacific"
-HELP = "Add your Infoblox Portal API key in Holland Hub under Proxblox, Portal key."
+HELP = "Add your Infoblox Portal API key: save just the key in a plain text file named .proxblox-key in your home folder, then open Holland Hub again."
 UNEXPECTED = "Proxblox stopped unexpectedly. Check past runs before trying again."
 SECRET = re.compile(r"\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
 FIELDS = dict.fromkeys("step state text id run name region server ip job when what".split(), str)
