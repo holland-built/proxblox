@@ -263,7 +263,7 @@ async function review(action, fields) {
 
 function portal(demo, kind, title) {
     if (state.practice) {
-        const disabled = element('button', 'Practice: opens the Portal with a real demo')
+        const disabled = element('button', 'Open in Portal')
         disabled.disabled = true
         return disabled
     }
@@ -299,6 +299,7 @@ async function show(row, ask = false) {
         }
     }
     main.append(status)
+    if (state.practice) main.append(element('p', 'Practice. Open in Portal works with a real demo.', 'soft'))
     for (const item of result.unconfirmed || []) {
         const note = element('div', '', 'actions')
         note.append(element('p', 'If you checked that ' + item.text + ' was never made, this removes only its entry from the list.'),
