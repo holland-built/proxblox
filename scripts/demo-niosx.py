@@ -190,7 +190,7 @@ def plan(c):
 def build(c):
     context(c)
     run = {"run": "%s-%s-%s" % (c.name, time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(2)), "name": c.name,
-           "region": c.region, "account": account(), "status": "building", "made": []}
+           "region": c.region, "account": account(), "status": "building", "created": time.time(), "made": []}
     look(c)
     run.update(space=c.owner + "-" + c.name, block=str(c.block), zone=c.zone,
                names=[[n, str(ip)] for n, ip in c.names], server=c.server or "", ip=c.ip or "", links={})

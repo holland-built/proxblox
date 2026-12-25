@@ -162,6 +162,21 @@ async function visit(job, selected) {
         if (item.dataset.job === job) item.setAttribute('aria-current', 'page')
         else item.removeAttribute('aria-current')
     }
+    if (job === 'one') return addOne()
+    if (job === 'undo') {
+        screen('Undo').append(button('Check again', () => visit(job)))
+        const {rows, text} = await lines('history', {})
+        if (text) problem.textContent = text
+        if (!rows.length && text) return
+        if (!rows.length) main.append(element('p', 'Nothing to undo. Jobs you run here show up in this list.'))
+        else {
+            const jobs = {demo: 'Demo', zone: 'Copy a DNS zone', bulk: 'Add many', one: 'Add one'}
+            table(['What', 'Job', 'When', 'Items', 'Actions'], rows.map(row => [
+                row.what, jobs[row.job], row.when, String(row.made), undoButton(row)
+            ]))
+        }
+        return
+    }
     if (job === 'servers') {
         screen('Servers').append(button('Check again', () => visit(job)))
         if (state.key !== 'ok') return
@@ -194,6 +209,25 @@ async function visit(job, selected) {
     }
 }
 
+function undoButton(row) {
+    return button('Undo', () => review('Confirm undo', {job: row.job, run: row.run, dry_run: true}),
+        'quiet', row.what)
+}
+
+function addOne() {
+    screen('Add one')
+    const form = formFor('one', plan)
+    const {kind} = form.elements
+    let fields = []
+    function showFields() {
+        for (const field of fields) field.remove()
+        fields = [...find('#' + kind.value).content.cloneNode(true).children]
+        kind.closest('label').after(...fields)
+    }
+    kind.onchange = showFields
+    showFields()
+}
+
 async function newDemo() {
     screen('New demo')
     const form = formFor('demo', plan)
@@ -220,7 +254,7 @@ async function plan(form) {
         }
         if (!fields.file) throw Error('Choose a CSV file first.')
     }
-    const action = {demo: 'Build demo', zone: 'Copy zone', bulk: 'Add items'}[current]
+    const action = {demo: 'Build demo', zone: 'Copy zone', bulk: 'Add items', one: 'Add'}[current]
     await review(action, {job: current, ...fields})
 }
 
@@ -246,10 +280,21 @@ async function review(action, fields) {
             result = await lines(clearing ? 'clear' : 'start',
                 clearing ? {...fields, dry_run: false, confirm} : {...fields, confirm})
         } catch (error) {
-            screen('Check what happened').append(button('Check past runs', () => visit(fields.job, 'list')))
+            screen('Check what happened').append(button('Check past runs', () =>
+                visit(current === 'one' ? 'undo' : current, 'list')))
             throw error
         }
-        await visit(fields.job, result.run)
+        if (!clearing && fields.job === 'one') {
+            const {kind, type, name, where, value} = fields
+            const what = kind === 'record' ? type + ' record ' + (name === '@' ? '' : name + '.') + where + ' → ' + value :
+                (kind === 'reserve' ? 'reservation for ' : 'address block ') + value + ' in ' + where
+            const actions = element('div', '', 'actions')
+            actions.append(element('p', 'Added ' + what, 'ok'), undoButton({job: 'one', run: result.run, what}))
+            addOne()
+            find('.top').after(actions)
+            return
+        }
+        await visit(current === 'undo' || current === 'one' ? 'undo' : fields.job, result.run)
         if (clearing || fields.job !== 'demo') {
             const message = fields.forget ? 'Entry forgotten. You can clear the remaining items now.' :
                 clearing ? 'Cleared.' : fields.job === 'zone' ? 'Zone copied.' : 'Items added.'

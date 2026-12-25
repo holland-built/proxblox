@@ -84,6 +84,39 @@ try {
     await see('Cleared.')
     console.log('two rows added and cleared')
 
+    await press('Add one')
+    await fill('Zone', 'example.com')
+    await fill('Name', 'web')
+    await fill('Value', '192.0.2.12')
+    await fill('Ticket number (optional)', 'CHG-1')
+    await press('See the plan')
+    await confirm('Add')
+    await see('Added A record web.example.com → 192.0.2.12')
+    await press('Undo: A record web.example.com → 192.0.2.12')
+    await see('Review what will be removed')
+    await press('Cancel')
+    await press('Undo: A record web.example.com → 192.0.2.12')
+    await confirm('Confirm undo')
+    await see('Cleared.')
+    for (const [kind, label, value] of [
+        ['reserve', 'Address', '192.0.2.18'],
+        ['block', 'Address block with size', '198.51.100.0/24']
+    ]) {
+        await press('Add one')
+        await page.getByLabel('What').selectOption(kind)
+        await fill('IP space', 'practice')
+        await fill(label, value)
+        await press('See the plan')
+        await confirm('Add')
+        await see('Added ')
+        await press('Undo')
+        await page.getByRole('row').filter({hasText: value}).getByRole('button').click()
+        await confirm('Confirm undo')
+        await see('Cleared.')
+        assert.equal(await page.locator('tbody tr').count(), 1)
+    }
+    console.log('one record, reservation and address block added and undone')
+
     await press('Servers')
     await see('No DNS')
     await press('Demos')
@@ -91,6 +124,8 @@ try {
     await press('Clear this demo')
     await confirm('Clear demo')
     await see('Cleared.')
+    await press('Undo')
+    await see('Nothing to undo. Jobs you run here show up in this list.')
     assert.deepEqual(errors, [])
     console.log('demo cleared, no page errors')
 } catch (error) {

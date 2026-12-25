@@ -72,6 +72,14 @@ NIOS-X on Proxmox.
         changes/NAME.csv (columns kind,where,name,type,value). One bad row
         stops the plan. Same --check, --ticket and clear as zone.
 
+  ./niosx one plan|apply --kind record|reserve|block --where W --name N [--type T] --value V
+  ./niosx one clear --run RUN-ID [--dry-run]
+  ./niosx one status
+        Add a single row without a file. Same checks as bulk.
+
+  ./niosx runs --json
+        List all runs still available to undo, newest first.
+
   ./niosx list
         Show your VMs and how they line up with the Portal.
 
@@ -91,7 +99,7 @@ case "$cmd" in
   check|status)    exec "$HERE/scripts/check-niosx.sh" "$@" ;;
   ready|show)      exec "$HERE/scripts/$cmd-niosx.sh" "$@" ;;
   demo)            exec python3 "$HERE/scripts/demo-niosx.py" "$@" ;;
-  zone|bulk)       exec python3 "$HERE/scripts/change-niosx.py" "$cmd" "$@" ;;
+  zone|bulk|one|runs)       exec python3 "$HERE/scripts/change-niosx.py" "$cmd" "$@" ;;
   list)            exec "$HERE/scripts/list-niosx.sh" "$@" ;;
   test)            exec "$HERE/tests/run-all.sh" "$@" ;;
   ""|-h|--help)    usage; exit 0 ;;

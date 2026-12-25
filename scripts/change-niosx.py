@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""./niosx zone and bulk: add many things to one Portal account, and clear exactly what a run added.
+"""./niosx zone, bulk and one: add many things to one Portal account, and clear exactly what a run added.
 
 zone copies a DNS zone's records to a new name or view in the same account. bulk adds DNS records, address
-blocks and reserved addresses from a file in changes/. Both plan first and write nothing then. copy and
-apply take the plan's check, refuses when anything changed since or the plan is more than
-5 minutes old, and only adds. Each object goes into the run record before its create is sent, under a
+blocks and reserved addresses from a file in changes/. one supplies a single row directly.
+All plan first. copy and apply only add, and refuse a changed or expired plan (5 minutes). Each object goes into the run record before its create is sent, under a
 niosx_change tag only it carries, so clear can find and remove it, newest first.
 """
 import argparse, csv, hashlib, io, ipaddress, itertools, json, os, re, secrets, stat, subprocess, time
@@ -20,8 +19,8 @@ KINDS = {"record": "dns/record", "block": "ipam/address_block", "reserve": "ipam
 WORDS = {"dns/record": "DNS records", "ipam/address_block": "Address blocks", "ipam/address": "Reserved addresses"}
 CHANGES = ENV("NIOSX_CHANGES_DIR") or os.path.join(HERE, "changes")
 NAME = r"(?=.{1,253}$)[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?"
-NOUN = {"zone": "zone copy", "bulk": "bulk run"}
-EMPTY = {"zone": "No zone copies to clear.", "bulk": "No bulk runs to clear."}
+NOUN = {"zone": "zone copy", "bulk": "bulk run", "one": "single addition"}
+EMPTY = {"zone": "No zone copies to clear.", "bulk": "No bulk runs to clear.", "one": "No single additions to clear."}
 
 
 # ---- shared by every job ----
@@ -80,7 +79,7 @@ def use_plan(job, c, acct, state):
 
 def new_run(job, name, region, acct, ticket, **more):
     run = dict({"run": "%s-%s-%s" % (job, time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(2)), "job": job,
-                "name": name, "region": region, "account": acct, "ticket": ticket, "status": "building",
+                "name": name, "region": region, "account": acct, "ticket": ticket, "status": "building", "created": time.time(),
                 "made": []}, **more)
     save(run)
     return run
@@ -426,8 +425,7 @@ def item(row, seen, reads):
     return text, KINDS[kind], body, (space, kind, str(net)), None
 
 
-def bulk_survey(c):
-    """Read the file and check every row against the Portal. One bad row fails the plan."""
+def file_rows(c):
     try:
         fd = os.open(os.path.join(CHANGES, c.file), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         if not stat.S_ISREG(os.fstat(fd).st_mode):     # a link or anything but a plain file is refused
@@ -443,6 +441,16 @@ def bulk_survey(c):
     table = [(n, r) for n, r in enumerate(table[1:], 2) if any(x.strip() for x in r)]
     if not table or len(table) > MAX_ROWS:
         raise Stop("changes/%s has %d rows. Add 1 to %d at a time." % (c.file, len(table), MAX_ROWS))
+    return text, table
+
+
+def bulk_survey(c):
+    """Check every row against the Portal. One bad row fails the plan."""
+    if c.job == "one":
+        text = [c.kind, c.where, c.name, c.type, c.value]
+        table = [(1, text)]
+    else:
+        text, table = file_rows(c)
     s = {"account": account(), "items": []}
     bad, seen, keys, names, reads = [], {}, {}, {}, []
     for n, row in table:
@@ -479,8 +487,10 @@ def counts(items):
 def bulk_plan(c):
     s = bulk_survey(c)
     listed([("add", "ok", "Adds " + i[0]) for i in s["items"]])
-    check = keep_plan("bulk", s["account"], s["state"])
-    if not JSON_OUT:
+    check = keep_plan(c.job, s["account"], s["state"])
+    if not JSON_OUT and c.job == "one":
+        print("Within 5 minutes, repeat the command with apply instead of plan and add --check " + check)
+    elif not JSON_OUT:
         print("Add it within 5 minutes with: ./niosx bulk apply --file %s --check %s" % (c.file, check))
     return True, ""
 
@@ -488,8 +498,14 @@ def bulk_plan(c):
 def bulk_apply(c):
     needs_ticket(c)
     s = bulk_survey(c)
-    use_plan("bulk", c, s["account"], s["state"])
-    run = new_run("bulk", c.file, "", s["account"], c.ticket or "")
+    use_plan(c.job, c, s["account"], s["state"])
+    name = c.file
+    if c.job == "one":
+        label, kind, body = s["items"][0]
+        name = label
+        if kind == "dns/record":
+            name = body["type"] + " record " + full(body["name_in_zone"] or "@", c.where.strip().rstrip("."))
+    run = new_run(c.job, name, "", s["account"], c.ticket or "")
     try:
         for n, (text, kind, body) in enumerate(s["items"], 1):
             make(run, "add", kind, text, body, c.ticket)
@@ -504,8 +520,35 @@ def bulk_apply(c):
     ok = run["status"] == "built"
     if not JSON_OUT:
         print(("Added. Undo it with" if ok else "Stopped. Undo what this run added with")
-              + ": ./niosx bulk clear --run " + run["run"])
+              + ": ./niosx " + c.job + " clear --run " + run["run"])
     return ok, run["run"]
+
+
+def runs(c):
+    """Run ids end in a local timestamp and random suffix, including older demos."""
+    entries = []
+    for filename in os.listdir(RUNS) if os.path.isdir(RUNS) else []:
+        if not filename.endswith(".json"):
+            continue
+        try:
+            run = shared.load(filename[:-5])
+            if run["status"] == "cleared":
+                continue
+            job = run.get("job", "demo")
+            if run["run"] != filename[:-5] or job not in (*NOUN, "demo"):
+                raise ValueError
+            stamp = time.strptime(run["run"][-20:-5], "%Y%m%d-%H%M%S")
+            what = "copy of " + run["source"].split(" in view ")[0] if job == "zone" else run["name"]
+            entry = dict(job=job, run=run["run"], made=len(run["made"]),
+                         when=time.strftime("%Y-%m-%d %H:%M:%S", stamp), what=what)
+            entries.append((float(run.get("created", time.mktime(stamp))), entry))
+        except (Stop, KeyError, ValueError, TypeError, AttributeError, OverflowError):
+            FINAL["text"] = "Some run records could not be read. The list may be incomplete."
+    if not JSON_OUT and "text" in FINAL:
+        print(FINAL["text"])
+    for _, entry in sorted(entries, key=lambda pair: pair[0], reverse=True):
+        print(json.dumps(entry) if JSON_OUT else "{when}  {job}  {what}  ({made})  {run}".format(**entry))
+    return True, ""
 
 
 # ---- arguments ----
@@ -536,16 +579,29 @@ def parse():
             s.add_argument("--ticket", type=ticket, help="ticket number, saved as the change_ref tag")
     bulk = jobs.add_parser("bulk", help="add many from a file in changes/").add_subparsers(dest="cmd",
                                                                                             required=True)
+    single = jobs.add_parser("one", help="add one record, reservation or block").add_subparsers(
+        dest="cmd", required=True)
     for cmd, about in (("plan", "check every row and list what apply would add, and add nothing"),
                        ("apply", "add the rows the plan listed")):
         s = bulk.add_parser(cmd, help=about)
         s.add_argument("--file", required=True, help="a file in changes/, columns kind,where,name,type,value",
                        type=matching(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,60}[.]csv", "use a file name in changes/, "
                                      "such as new-names.csv"))
+        row = single.add_parser(cmd)
+        row.set_defaults(file=None)
+        row.add_argument("--kind", required=True, choices=tuple(KINDS))
+        row.add_argument("--where", required=True, help="zone or IP space")
+        row.add_argument("--name", required=True, help="record name, block name or reservation comment")
+        row.add_argument("--type", default="", help="DNS record type")
+        row.add_argument("--value", required=True)
         if cmd == "apply":
-            s.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
-            s.add_argument("--ticket", type=ticket, help="ticket number, saved as the change_ref tag")
-    for job in (zone, bulk):
+            for parser in (s, row):
+                parser.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
+                parser.add_argument("--ticket", type=ticket, help="ticket number, saved as the change_ref tag")
+    history = jobs.add_parser("runs", help="list all runs not cleared yet")
+    history.set_defaults(cmd="runs")
+    history.add_argument("--json", action="store_true", help="one JSON object per line")
+    for job in (zone, bulk, single):
         s = job.add_parser("clear", help="remove what one run added, newest first")
         s.add_argument("--run", required=True, type=run_id)
         s.add_argument("--dry-run", action="store_true", help="show what would go, remove nothing")
@@ -559,10 +615,10 @@ def parse():
 
 
 def command(c):
-    return {"plan": zone_plan if c.job == "zone" else bulk_plan, "copy": zone_copy, "apply": bulk_apply,
+    return {"runs": runs, "plan": zone_plan if c.job == "zone" else bulk_plan, "copy": zone_copy, "apply": bulk_apply,
             "clear": clear, "status": status}[c.cmd](c)
 
 
-shared.finish(parse, {cmd: command for cmd in ("plan", "copy", "apply", "clear", "status")},
+shared.finish(parse, {cmd: command for cmd in ("plan", "copy", "apply", "clear", "status", "runs")},
               ("copy", "apply", "clear"),
               "Another build, copy or clear is running. Try again when it finishes.")

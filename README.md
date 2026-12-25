@@ -27,6 +27,9 @@ pick. It takes 5 to 10 minutes and you never log in to a console.
 | `./niosx zone clear --run <run-id> --dry-run` | Show what clearing that copy would remove |
 | `./niosx bulk plan --file <name>.csv` | Check every row of `changes/<name>.csv` and list what it adds. It adds nothing |
 | `./niosx bulk apply --file <name>.csv --check <sum>` | Add the rows the plan listed |
+| `./niosx one plan --kind record --where example.com --name web --type A --value 192.0.2.20` | Check one DNS record, reservation or address block without a CSV |
+| `./niosx one apply ... --check <sum>` | Add the item the plan listed |
+| `./niosx runs --json` | List jobs you can undo, newest first |
 | `./niosx list` | Compare your VMs, the Portal and Terraform |
 | `./niosx check [vmid] [--finish]` | Pick up nodes you built with `--no-wait` |
 | `./niosx teardown <vmid> --dry-run` | Show what a teardown would remove |
@@ -139,7 +142,7 @@ ssh jsmith@pve1 sudo -n whoami
 | `scripts/` | The scripts `niosx` calls |
 | `terraform/` | Starts services on registered hosts ([details](terraform/README.md)) |
 | `tests/` | Stubbed test suite ([details](tests/README.md)) |
-| `hub-app/` | The same demo, zone and bulk commands as a page, packaged for Holland Hub ([details](hub-app/README.md)) |
+| `hub-app/` | The same demo, zone, bulk, one and runs commands as a page, packaged for Holland Hub ([details](hub-app/README.md)) |
 | `docs/` | Handoff notes for whoever works on this next |
 
 ## More detail
@@ -224,6 +227,31 @@ address comment. Up to 500 rows. It only adds, in file order.
 ```
 
 `--check`, `--ticket`, `REQUIRE_TICKET` and clear work as for zone copy.
+
+</details>
+
+<details>
+<summary><b>Add one item and undo a run</b></summary>
+
+Use the same fields as one row above. Pick one plan, then repeat its
+fields with `apply` and the check printed by that plan within five minutes.
+
+```bash
+./niosx one plan --kind record --where example.com --name web --type A --value 192.0.2.20
+./niosx one plan --kind reserve --where lab-space --name printer --value 198.51.100.10
+./niosx one plan --kind block --where lab-space --name branch --value 198.51.100.128/25
+
+./niosx one apply --kind record --where example.com --name web --type A --value 192.0.2.20 --check <sum> --ticket CHG-1
+./niosx one status
+./niosx runs --json
+./niosx one clear --run <run-id> --dry-run
+./niosx one clear --run <run-id> --ticket CHG-1
+```
+
+`runs` reads local run records only. Each line gives the job, run ID,
+remaining count, time and description. A final line reports success or
+failure. Use the listed job (`demo`, `zone`, `bulk` or `one`) before
+`clear` and check the dry run first. Demos take no ticket.
 
 </details>
 
