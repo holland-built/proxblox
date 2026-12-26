@@ -4,7 +4,7 @@
 The Portal holds zone example.com with www A 192.0.2.10, and IP space lab-space with the block
 198.51.100.0/25, the subnet 198.51.100.0/26 inside it and the reserved address 198.51.100.5. Files go in a temp changes/ folder.
 """
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness import REPO, report
@@ -51,6 +51,25 @@ def apply(ws, *extra, **env):
 
 def texts(steps):
     return [s["text"] for s in steps]
+
+
+def told(steps, n, why):
+    """Is this row named for this reason? Rows with the same fault share a line, such as Rows 2 to 4, 7: why."""
+    for t in texts(steps):
+        rows = re.match(r"Rows? ([\d, to]+): ", t)
+        if rows and why in t:
+            spans = [[int(x) for x in part.split(" to ")] for part in rows[1].split(", ")]
+            if any(span[0] <= n <= span[-1] for span in spans):
+                return True
+    return False
+
+
+@test("the same fault on many rows is one line")
+def _(ws):
+    setup(ws, HEAD + "".join("dns,example.com,h%d,A,192.0.2.%d\n" % (i, i) for i in range(1, 31)) + "record,example.com,x,A,bad\n")
+    steps = plan(ws)[1]
+    same([t.split(":")[0] for t in texts(steps)[:2]], ["Rows 2 to 31", "Row 32"], "lines")
+    same(len(steps), 3, "two faults and the total")
 
 
 @test("changes/ is ignored by git, so a file there is never committed")
@@ -115,7 +134,7 @@ record,example.com,x,A
                    (13, "it is already there"), (14, "it is already there"), (15, "the same as row 2"),
                    (16, "leave type empty for a block"), (17, "IP space nowhere was not found"),
                    (18, "it needs 5 fields")):
-        assert any(t.startswith("Row %d: " % n) and why in t for t in texts(steps)), "row %d: %s" % (n, why)
+        assert told(steps, n, why), "row %d: %s" % (n, why)
     assert "12 of 17 rows cannot be added, so nothing will be" in steps[-1]["text"], steps[-1]["text"]
     for text, why in ((GOOD.replace("kind,", "sort,"), "must start with the line"), (HEAD, "has 0 rows"),
                       (HEAD + "reserve,lab-space,,,198.51.100.10\n" * 501, "has 501 rows")):
@@ -150,7 +169,7 @@ def _(ws):
     rc, steps, _ = plan(ws)
     for n, why in ((2, "control character"), (3, "control character"), (4, "control character"),
                    (5, "is not a valid AAAA value")):
-        assert any(t.startswith("Row %d: " % n) and why in t for t in texts(steps)), "row %d: %s" % (n, why)
+        assert told(steps, n, why), "row %d: %s" % (n, why)
     setup(ws, HEAD + """record,example.com,mx,MX,65536 mail.example.com.
 record,example.com,www,CNAME,web.example.com.
 record,example.com,ftp,CNAME,www.example.com.
@@ -163,7 +182,7 @@ record,example.com,alias,A,192.0.2.61
     for n, why in ((2, "is not a valid MX value"), (3, "www.example.com already has A"),
                    (5, "the same name as row 4, and a CNAME must be the only record"),
                    (6, "alias.example.com already has CNAME")):
-        assert any(t.startswith("Row %d: " % n) and why in t for t in texts(steps)), "row %d: %s" % (n, why)
+        assert told(steps, n, why), "row %d: %s" % (n, why)
     same(rc, 1, "exit")
 
 

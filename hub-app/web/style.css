@@ -16,11 +16,15 @@ h2 { font-size: 20px; line-height: 1.3; letter-spacing: -.015em }
 .skip:focus { left: 5px; top: 5px }
 header { display: flex; align-items: center; min-height: 68px; padding: 0 36px; border-bottom: 1px solid var(--line); gap: 32px }
 header b { white-space: nowrap; font-size: 20px; letter-spacing: -.015em }
-#account { margin-left: auto }
-nav { display: flex; align-self: stretch; flex-wrap: wrap }
-nav button { padding: 0 10px; font-weight: 500; color: var(--soft); border: none; border-radius: 0 }
-nav button[aria-current] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -3px var(--green) }
-nav button:focus-visible { outline-offset: -3px }
+nav { display: flex }
+header nav { align-self: stretch }
+header nav a { display: flex; align-items: center; min-width: 44px; padding: 0 14px; font-weight: 500; color: var(--soft); text-decoration: none }
+header nav a:hover { color: var(--ink) }
+nav a[aria-current] { color: var(--ink); font-weight: 600 }
+header nav a[aria-current] { box-shadow: inset 0 -3px var(--green) }
+header nav a[data-off] { color: #9a9da6; cursor: default }
+nav a:focus-visible { outline-offset: -3px }
+#who { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 20px; margin-left: auto }
 main { padding: 32px 36px 40px }
 body > div:not(:empty) { margin: 20px 36px 0 }
 button, input, select, textarea, .link {
@@ -29,11 +33,14 @@ button, input, select, textarea, .link {
 }
 button, .link { padding: 0 20px; font-weight: 600; cursor: pointer }
 .link { display: inline-flex; align-items: center; text-decoration: none }
-.primary { background: var(--btn); color: white; border: 0 }
+.primary { background: var(--btn); color: white; border: 0; justify-content: center }
 .quiet { border: 0; padding: 0; font-weight: 500; text-decoration: underline; text-underline-offset: 4px }
 button:disabled { cursor: default; color: var(--soft) }
 button:enabled:hover, .link:hover { background: #f4f5f5 }
-.primary:enabled:hover { background: var(--green) }
+.primary:enabled:hover, a.primary:hover { background: var(--green) }
+.primary:disabled { background: var(--line) }
+a.quiet { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; color: inherit }
+.quiet:hover { color: var(--green) }
 form, label { display: grid; gap: 16px; max-width: 480px; grid-template-columns: minmax(0, 1fr) }
 label { gap: 6px; font-weight: 600 }
 label[hidden] { display: none }
@@ -44,9 +51,32 @@ input::placeholder, textarea::placeholder { color: var(--soft) }
 input[type=file] { padding: 6px }
 input::file-selector-button { font: inherit }
 form button { justify-self: start }
-#hint { margin-top: -12px }
+.hint, form > .wrong { margin-top: -10px }
+[aria-invalid] { border: 2px solid var(--red) }
+details { max-width: 720px }
+summary { min-height: 44px; padding: 10px 0; font-weight: 600; cursor: pointer }
+form details[open] { display: grid; gap: 16px }
+.intro, .note { max-width: 640px }
+.note { padding: 12px 16px; border-left: 3px solid var(--edge); background: #f6f6f7 }
+.big { font-size: 18px }
+.typed { max-width: 320px }
+.split { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 48px; align-items: start }
+.split section > * + * { margin-top: 16px }
+.jobs { flex-direction: column; border-right: 1px solid var(--line) }
+.jobs a { display: flex; align-items: center; min-height: 44px; padding: 6px 16px 6px 0; color: var(--soft); text-decoration: none; line-height: 1.3 }
+.jobs a:hover { color: var(--ink) }
+.jobs a[aria-current] { box-shadow: inset -3px 0 var(--green) }
+.for { display: flex; align-items: center; gap: 12px; width: fit-content }
+.for select { min-width: 200px; width: auto }
+.done { display: flex; gap: 20px; align-items: center; flex-wrap: wrap }
+.notes, .compare { display: flex; gap: 8px 24px; align-items: center; flex-wrap: wrap }
+.ask { display: flex; gap: 12px; align-items: center; flex-wrap: wrap }
+.ask h2 { margin-right: 8px }
+.act { display: flex; gap: 0 16px; flex-wrap: wrap; justify-content: end; margin-block: -10px }
+.no-notes .say, .no-notes .cols > :nth-child(4) { visibility: hidden }
+#comparison > * + * { margin-top: 8px }
 main > * + * { margin-top: 20px }
-.top, .right, .end, .actions { display: flex; gap: 24px; align-items: center; flex-wrap: wrap }
+.top, .right, .actions { display: flex; gap: 24px; align-items: center; flex-wrap: wrap }
 .right { margin-left: auto }
 .state { margin-top: 6px }
 .cols, .walk li {
@@ -56,11 +86,11 @@ main > * + * { margin-top: 20px }
 .cols { margin-top: 24px; font-weight: 500 }
 .walk { margin-top: 10px; border-top: 1px solid var(--line); list-style: none }
 .walk li { padding: 20px 0; border-bottom: 1px solid var(--line); align-items: start }
+.walk h3 { margin: 0; font-size: 18px; line-height: 1.35; letter-spacing: -.01em }
+.walk .since { display: block; padding: 14px 0 10px; font-weight: 500 }
 .see { font-weight: 500; font-variant-numeric: tabular-nums }
-.see div { display: flex; justify-content: space-between; gap: 8px; max-width: 200px; padding: 2px 0 }
+.see .pair { display: flex; justify-content: space-between; gap: 8px; max-width: 200px; padding: 2px 0 }
 .walk li > :last-child { justify-self: end }
-.end { margin-top: 24px; flex-wrap: nowrap }
-.end button { flex: none }
 table { width: 100%; border-collapse: collapse }
 th, td { text-align: left; padding: 12px 16px 12px 0; border-bottom: 1px solid var(--line) }
 th { color: var(--soft); font-weight: 500 }
@@ -68,33 +98,28 @@ td:last-child { padding-right: 0 }
 td .actions { justify-content: end }
 .items { list-style: none }
 .items li { padding: 10px 0; border-bottom: 1px solid var(--line) }
-@media (max-width: 1600px) {
-    header { flex-wrap: wrap; gap: 4px 16px; padding: 12px 36px 0 }
-    nav { order: 3; width: 100%; min-height: 48px; margin-left: -10px }
-}
 @media (max-width: 900px) {
-    header { padding: 12px 16px 0 }
-    nav { margin-left: 0 }
+    header { flex-wrap: wrap; gap: 0 16px; padding: 12px 16px 0 }
+    header nav { order: 3; width: 100%; min-height: 48px; margin-left: -14px }
     main { padding: 24px 16px 32px }
     body > div:not(:empty) { margin: 16px 16px 0 }
     .right { margin-left: 0 }
+    .split { display: block }
+    .jobs { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; margin-bottom: 24px; border: 0; border-bottom: 1px solid var(--line) }
+    .jobs a[aria-current] { box-shadow: none; text-decoration: underline; text-underline-offset: 5px }
     .cols { display: none }
     .walk { margin-top: 20px }
-    .walk li { grid-template-columns: 24px minmax(0, 1fr); gap: 6px 12px }
+    .walk li:not(.since) { grid-template-columns: 24px minmax(0, 1fr); gap: 6px 12px }
     .walk li > * { grid-column: 2 }
     .walk li > .number { grid-column: 1 }
-    .walk li > :last-child { justify-self: start; margin-top: 6px }
+    .walk li > :last-child { justify-self: start }
+    .act { justify-content: start }
+    .no-notes .say { display: none }
     thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden }
     tr { display: block; border-top: 1px solid var(--line); padding: 12px 0 }
     td { display: block; border: 0; padding: 1px 0 }
+    td:empty { display: none }
     td .actions { justify-content: start }
-}
-@media (max-width: 470px) {
-    nav button { padding: 0 5px; letter-spacing: -.025em }
-}
-@media (max-width: 380px) {
-    nav button { width: 50% }
-    .end { flex-wrap: wrap; gap: 6px }
 }
 .lookup { line-height: 22px }
 @media (min-width: 901px) {
