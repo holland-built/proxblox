@@ -38,6 +38,8 @@ def protect(copy):
 def check_original(copy):
     if copy.get("deleted"):
         raise Stop("The old zone was deleted. Keep the only copy.")
+    if copy.get("source_undone"):       # it was part of a demo that has been undone
+        return
     if original(copy).get("disabled"):
         raise Stop("Turn the old zone back on before you undo this copy.")
 

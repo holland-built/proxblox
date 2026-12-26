@@ -746,7 +746,8 @@ async function show(run, ask = false) {
     if (result.ready && built) status.append(element('span', 'Ready to show.', 'ok'), ' ', element('span', 'Everything was found in the ' + where() + ' at ' + clock(new Date()) + '.', 'soft'))
     else {
         status.append(element('span', built ? 'Not ready to show.' : row.state === 'clearing' ? 'Undo stopped part way. Undo this demo again to finish.' : 'The build stopped part way. Undo this demo and build it again.', 'bad'))
-        for (const item of result.rows) if (item.state === 'fail' && item.step !== 'prove') status.append(' ' + item.text)
+        const faults = result.rows.filter(item => item.state === 'fail' && item.step !== 'prove').map(item => item.text.replace(/\.?$/, '.'))
+        status.append(' ' + faults.slice(0, 2).join(' ') + (faults.length > 2 ? ' And ' + (faults.length - 2) + ' more.' : ''))
     }
     status.append(' ', button('Check again', visit))
     main.append(status)

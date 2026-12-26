@@ -165,6 +165,38 @@ def _(ws):
     go(ws, "end", "--run", run, "--dry-run", ok=False)
 
 
+@test("one file with rows in the demo's zone and its addresses is found without the link")
+def _(ws):
+    run, demo = build(ws)
+    os.makedirs(os.path.join(ws.dir, "changes"))
+    open(os.path.join(ws.dir, "changes", "in.csv"), "w").write(
+        "kind,where,name,type,value\nrecord,%s,desk,A,192.0.2.7\nblock,%s,west,,198.51.100.0/24\n" % (demo["zone"], demo["space"]))
+    do(ws, "bulk", "--file", "in.csv")
+    go(ws, "end", "--run", run)
+    same(left(ws), [], "nothing left")
+
+
+@test("a copy of this demo's zone made for another demo stays with that one")
+def _(ws):
+    run, demo = build(ws)
+    other = go(ws, "demo", "build", "--name", "other", "--region", "Europe", "--no-prove")[1]["run"]
+    do(ws, "zone", "--zone", demo["zone"], "--to-zone", "copy.example.net", verb="copy", call=other)
+    go(ws, "end", "--run", run)
+    assert any(v.get("fqdn") == "copy.example.net" for v in portal(ws).values()), "the other demo's copy is gone"
+    go(ws, "end", "--run", other)
+    same(left(ws), [], "nothing left")
+
+
+@test("a block list whose create got no reply does not break the clean-up")
+def _(ws):
+    run, demo = build(ws)
+    args = ("--name", "web", "--action", "block", "--domains", "www.example.com")
+    check = go(ws, "lists", "plan", *args)[1]["check"]
+    go(ws, "lists", "apply", *args, "--check", check, "--demo", run, ok=False, STUB_PORTAL_FAIL="lost POST /api/atcfw/v1/named_lists")
+    assert "KeyError" not in json.dumps(go(ws, "end", "--run", run)[0])
+    same(left(ws), [], "nothing left")
+
+
 @test("changing the tag of someone else's block does not make it ours to remove")
 def _(ws):
     run, demo = build(ws)

@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 
-from portal import DDI, FINAL, RUNS, Stop, account, clear, held, load, rows, say, strangers
+from portal import DDI, FINAL, RUNS, Stop, account, clear, held, load, rows, save, say, strangers
 
 
 MAKES = ("one", "bulk", "network", "zone")      # the others only change what is there
@@ -61,11 +61,12 @@ def belongs(demo):
                and r["run"] != demo["run"]}
     found, stay, look = {}, {}, [demo]
     for run in waiting.values():
-        if run.get("demo") == demo["run"] or run.get("source_id") in ids(demo):
+        if run.get("demo") == demo["run"] or not run.get("demo") and run.get("source_id") in ids(demo):
             found[run["run"]] = run
             look.append(run)
+    inside = set()
     while look:
-        inside = contents(look.pop())
+        inside |= contents(look.pop())
         for other in waiting.values():
             # A job with rows elsewhere too, or for another demo, is not this demo's to undo: its rows stop the clean-up.
             if (other["run"] not in found and not other.get("demo") and other.get("job") in MAKES
@@ -93,7 +94,7 @@ def end(m, c):
     if account() != demo["account"]:
         raise Stop("This demo was built on a different account than this API key is on. Nothing was undone.")
     jobs, stay = belongs(demo)
-    look = [[r["run"], sorted(o["id"] or o["mark"] for o in r["made"])] for r in [*jobs, demo]]
+    look = [[r["run"], sorted(o["id"] or o.get("mark", "") for o in r["made"])] for r in [*jobs, demo]]
     check = hashlib.sha256(json.dumps([look, sorted(stay)]).encode()).hexdigest()[:16]
     if c.check and c.check != check:
         raise Stop("Something changed since you looked, so nothing was undone. Check again what will be undone.")
@@ -110,6 +111,11 @@ def end(m, c):
             return False, c.run
     if not clear(argparse.Namespace(run=c.run, dry_run=c.dry_run, extra=extra))[0]:
         return False, c.run
+    if not c.dry_run:
+        for run in records():       # a copy kept for another demo can still be undone, now that its original is gone
+            if run.get("job") == "zone" and run["status"] != "cleared" and run.get("source_id") in ids(demo):
+                run["source_undone"] = True
+                save(run)
     for text in stay.values():
         say("left", "skip", text)
     if not c.dry_run:
