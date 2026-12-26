@@ -25,7 +25,7 @@ pick. It takes 5 to 10 minutes and you never log in to a console.
 | `./niosx end --run <run-id> --dry-run` | Show what undoing a demo and every job that belongs to it would remove |
 | `./niosx zone plan --zone <name> --to-zone <name> [--to-view V]` | List what copying a DNS zone would add, in the same account. It adds nothing |
 | `./niosx zone copy ... --check <sum>` | Copy the records the plan listed. It only adds |
-| `./niosx zone retire-plan --run <copy-id> --action disable` | Check whether the old zone can be turned off or use `delete` to check permanent removal |
+| `./niosx zone retire-plan --run <copy-id> --action disable` | Check whether the old zone can be turned off or use `delete` to check removing it |
 | `./niosx zone retire --run <copy-id> --action disable --check <sum> --word disable` | Turn off the original after checking both zones again |
 | `./niosx retag plan --space lab --tag Team --value west --under 192.0.2.0/24` | Show old and new values on matching address blocks |
 | `./niosx zone clear --run <run-id> --dry-run` | Show what clearing that copy would remove |
@@ -203,7 +203,8 @@ match for every record the tool can copy. Older runs without both zone IDs
 cannot retire a zone. Use `./niosx zone clear --run <disable-id>` to turn
 the original back on before clearing the copy.
 
-**Delete cannot be undone here.** To remove the original permanently, choose
+**`clear` cannot undo a delete.** Restore the zone in the Portal instead, under
+System > Recycle Bin, for up to 30 days. To remove the original, choose
 `delete` in both commands and type `delete` after `--word`. The tool refuses
 signed zones, child zones under the original and skipped or conflicting
 records. It saves all original records privately beside the run record

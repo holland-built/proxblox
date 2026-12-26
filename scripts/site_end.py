@@ -55,7 +55,7 @@ def contents(run):
 
 def belongs(demo):
     """The demo's jobs that are not undone yet, newest first, and jobs without a demo that lie wholly inside it.
-    A copy that is now the only one, or whose original is still off, stays: so does the step that turned it off."""
+    A copy whose original was deleted, or whose original is still off, stays: so does the step that turned it off."""
     everything = list(records())
     waiting = {r["run"]: r for r in everything if r["status"] != "cleared" and r["account"] == demo["account"]
                and r["run"] != demo["run"]}
@@ -81,7 +81,7 @@ def belongs(demo):
         for copy in found.values():         # more than one copy can share the zone it went to
             if copy.get("job") == "zone" and copy.get("dest_id") == retired["dest_id"]:
                 stay[copy["run"]] = "%s stays: %s" % (copy["name"], "the old zone is still off. Undo that first, then undo the copy."
-                                                      if off else "the old zone was deleted, so this is the only copy.")
+                                                      if off else "the old zone was deleted, so its copy is kept.")
                 if off and retired["run"] in found:
                     stay[retired["run"]] = "The old zone stays off: " + retired["name"]
     return sorted((r for r in found.values() if r["run"] not in stay), key=lambda r: r["created"], reverse=True), stay

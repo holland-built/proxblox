@@ -110,7 +110,7 @@ def kept_copy(action, why):
 
 
 kept_copy("disable", "still off")
-kept_copy("delete", "only copy")
+kept_copy("delete", "its copy is kept")
 
 
 @test("a copy of the demo's own zone goes with it, even when that zone was turned off")
@@ -217,7 +217,7 @@ def _(ws):
     second = do(ws, "zone", "--zone", "example.org", "--to-zone", "copy.example.net", verb="copy")
     retire(ws, second, "delete")
     steps, _ = go(ws, "end", "--run", run)
-    assert "only copy" in " ".join(s["text"] for s in steps if s["step"] == "left"), steps
+    assert "its copy is kept" in " ".join(s["text"] for s in steps if s["step"] == "left"), steps
     assert any(v.get("name_in_zone") == "intranet" for v in portal(ws).values()), "the only copy is gone"
 
 
