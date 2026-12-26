@@ -23,3 +23,7 @@ __pycache__/
 
 # Files for ./niosx bulk: real names and addresses, never committed
 changes/
+
+# Private working notes, never committed
+notes/
+backups/

@@ -146,7 +146,6 @@ ssh jsmith@pve1 sudo -n whoami
 | `terraform/` | Starts services on registered hosts ([details](terraform/README.md)) |
 | `tests/` | Stubbed test suite ([details](tests/README.md)) |
 | `hub-app/` | The same demo, zone, bulk, one and runs commands as a page, packaged for Holland Hub ([details](hub-app/README.md)) |
-| `docs/` | Handoff notes for whoever works on this next |
 
 ## More detail
 
