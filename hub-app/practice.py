@@ -15,9 +15,9 @@ objects = json.loads(STORE.read_text()) if STORE.exists() else {
     SPACE: dict(name="practice", tags=dict(Site="practice", Region="Americas")),
     "ipam/address_block/practice": dict(space=SPACE, address="192.0.2.0", cidr=24, name="practice"),
     "ipam/subnet/example": dict(space=SPACE, address="192.0.2.0", cidr=24, parent="ipam/address_block/practice"),
-    SITE_ZONE: dict(fqdn="practice.lab.example.com", view=VIEW, primary_type="cloud"),
+    SITE_ZONE: dict(fqdn="practice.lab.example.com", view=VIEW, primary_type="cloud", version=1),
     "dns/record/practice": dict(zone=SITE_ZONE, name_in_zone="www", type="A", rdata=dict(address="192.0.2.10")),
-    ZONE: dict(fqdn="example.com", view=VIEW, primary_type="cloud"),
+    ZONE: dict(fqdn="example.com", view=VIEW, primary_type="cloud", version=1),
     "dns/record/web": dict(zone=ZONE, name_in_zone="www", type="A", rdata=dict(address="192.0.2.10")),
     "dns/record/mail": dict(zone=ZONE, name_in_zone="mail", type="A", rdata=dict(address="192.0.2.11")),
 }
@@ -118,15 +118,24 @@ def request(method, path, body, query):
                 body = dict(body, parent=parent)
         objects[oid] = body
         if kind == "dns/auth_zone":
+            objects[oid] = dict(body, version=1)
             for t in ("NS", "SOA"):
                 objects["dns/record/" + str(uuid.uuid4())] = dict(zone=oid, name_in_zone="", type=t, source=["SYSTEM"])
         result = 201, {"result": {"id": oid}}
+    elif method in ("PATCH", "DELETE") and kind not in objects:
+        return 404, {}
+    elif method == "PATCH":
+        if not ((kind.startswith("dns/auth_zone/") and set(body) == {"disabled"})
+                or (kind.startswith("ipam/address_block/") and set(body) == {"tags"})):
+            return 400, {}
+        objects[kind].update(body)
+        result = 200, {"result": dict(objects[kind], id=kind)}
     elif method == "DELETE":
-        if kind not in objects:
-            return 404, {}
+        if "version" in query and str(query["version"]) != str(objects[kind].get("version")):
+            return 409, {}
         del objects[kind]
         for oid, record in list(objects.items()):
-            if record.get("zone") == kind and record.get("source") == ["SYSTEM"]:
+            if record.get("zone") == kind:
                 del objects[oid]
         result = 204, {}
     else:
@@ -149,7 +158,7 @@ def resolver(ip):
                 return
             for r in inventory("dns/record"):
                 zone = objects[r["zone"]]
-                if r["type"] != "A" or {"host": host} not in zone.get("internal_secondaries", []):
+                if zone.get("disabled") or r["type"] != "A" or {"host": host} not in zone.get("internal_secondaries", []):
                     continue
                 name = r["name_in_zone"] + "." + zone["fqdn"]
                 wire = b"".join(bytes([len(p)]) + p.encode() for p in name.split("."))

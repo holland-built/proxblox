@@ -1,3 +1,13 @@
+# 1.3.0
+
+- A simpler page: Demos, Make changes and Undo.
+- One button undoes a demo and everything you added during the call, then checks that it is gone.
+- What you add during a call becomes a new step in your script, with a line to say.
+- Forms arrive filled in for your demo. Paste many names at once, without a file.
+- Change one tag on many address blocks, and put the old values back.
+- After copying a zone, disable or delete the old one by typing the word.
+- Mistakes are shown beside the field, in plain words.
+
 # 1.2.2
 
 - Copying a zone right after building a demo is no longer refused with "Something changed since the plan".

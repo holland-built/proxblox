@@ -12,7 +12,7 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
-git archive HEAD hub-app scripts/portal.py scripts/demo-niosx.py scripts/change-niosx.py scripts/site_network.py scripts/site_lists.py scripts/demo-template.json scripts/lib.sh niosx | tar -xf - -C "$work"
+git archive HEAD hub-app scripts/portal.py scripts/demo-niosx.py scripts/change-niosx.py scripts/site_network.py scripts/site_lists.py scripts/site_retag.py scripts/site_retire.py scripts/site_end.py scripts/demo-template.json scripts/lib.sh niosx | tar -xf - -C "$work"
 cd "$work"
 hub-app/build.sh
 version=$(awk '/^version:/ {print $2}' hub-app/app.yaml)

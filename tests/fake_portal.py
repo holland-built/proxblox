@@ -42,6 +42,17 @@ except OSError:
 with open(os.environ["STUB_LOG"], "a") as f:
     f.write("%s %s\n" % (method, path))
 
+pending = None
+if method in ("PATCH", "DELETE") and kind.startswith(("dns/auth_zone/", "ipam/address_block/")):
+    runs = env("NIOSX_RUNS_DIR")
+    for filename in os.listdir(runs):
+        if filename.endswith(".json"):
+            run = json.load(open(os.path.join(runs, filename)))
+            if run["status"] in ("building", "clearing") and run["made"] and run["made"][-1]["id"] == kind:
+                pending = run["made"][-1]
+                if method == "DELETE" and run.get("job") == "retire":
+                    backup = os.path.join(runs, run["run"] + ".records")
+                    st.setdefault("delete_checks", []).append([query.get("version"), bool(json.load(open(backup)))])
 code, body = 200, {}
 how, _, what = env("STUB_PORTAL_FAIL", "").partition(" ")
 hit = bool(what) and ("%s %s" % (method, path)).startswith(what)
@@ -150,9 +161,20 @@ elif method == "POST":
     code, body = 201, {"result": {"id": oid}}
     if hit and how not in ("vanish", "alter", "squat"):
         code, body = (0, {}) if how == "lost" else (201, {})
+elif method == "PATCH":
+    payload = json.loads(args[args.index("-d") + 1])
+    st.setdefault("patches", []).append([kind, payload, pending])
+    if kind not in st["live"]:
+        code = 404
+    elif not (hit and how == "vanish"):
+        st["live"][kind].update(payload)
+        if hit and how == "lost":
+            code = 0
 elif method == "DELETE":
     code = 204 if st["live"].pop(kind, None) is not None else 404
     st["own"] = {i: o for i, o in st["own"].items() if o.get("zone", o.get("parent")) != kind}
+    if hit and how == "lost":
+        code = 0
 with open(store, "w") as f:
     json.dump(st, f)
 print(code)

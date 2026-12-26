@@ -29,7 +29,8 @@ def space_named(name):
         raise Stop("Use an IP space name without quotes, backslashes or control characters.")
     spaces = every("IP spaces", DDI + "ipam/ip_space", _filter='name=="%s"' % name)
     if len(spaces) != 1:
-        raise Stop("Expected one IP space named %s. Found %d." % (name, len(spaces)))
+        raise Stop("There is no IP space named %s." % name if not spaces else
+                   "%d IP spaces are named %s, so none was picked." % (len(spaces), name))
     return spaces[0]
 
 
@@ -86,10 +87,12 @@ def network_survey(api, c):
                     not net.network_address < start <= end < net.broadcast_address):
                 raise ValueError
         except ValueError:
-            raise Stop("Give the first and last usable addresses in an IPv4 subnet, such as 192.0.2.10-192.0.2.40.")
+            raise Stop("The DHCP range must be a first and last address inside %s." % net if c.kind == "subnet" and net.version == 4 else
+                       "Only an IPv4 subnet can have a DHCP range.")
         check_range(space, start, end)
         items.append(("DHCP range " + c.range, "ipam/range", dict(space=space["id"], start=str(start), end=str(end))))
-    return dict(account=account, items=items, state=api.digest(c.space, items, parents))
+    notes = [] if parents or kind == "ipam/address_block" else ["%s is not inside any address block in %s." % (net, c.space)]
+    return dict(account=account, items=items, notes=notes, state=api.digest(c.space, items, parents))
 
 
 def compare(api, c):
@@ -123,7 +126,10 @@ def compare(api, c):
     expected = {"Site": site, "Region": region}
     if c.space.endswith("-" + site):
         expected["Owner"] = c.space[:-(len(site) + 1)]
-    findings = []
+    findings, mine = [], api.recorded(api.account())     # what a job here made is told apart from what someone else added
+
+    def extra(what, row):
+        findings.append(("Added here: %s." if row.get("id") in mine else "Extra %s.") % what)
 
     def check_tags(label, row):
         for key, want in expected.items():
@@ -136,7 +142,9 @@ def compare(api, c):
     matched = False
     for kind, net, row in live:
         if kind != "address_block" or net != block or matched:
-            findings.append("Extra %s %s." % (kind.replace("_", " "), net))
+            extra("%s %s" % (kind.replace("_", " "), net), row)
+            if row.get("id") in mine:
+                continue
         else:
             matched = True
             if row.get("name") != site:
@@ -167,7 +175,7 @@ def compare(api, c):
             if not name and kind in ("NS", "SOA") and record.get("source") == ["SYSTEM"]:
                 continue
             if kind != "A" or name not in names:
-                findings.append("Extra %s record %s." % (kind, name or "@"))
+                extra("%s record %s" % (kind, name or "@"), record)
                 continue
             check_tags(name, record)
             want = names.pop(name)

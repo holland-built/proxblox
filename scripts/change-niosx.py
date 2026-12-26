@@ -10,7 +10,7 @@ niosx_change tag only it carries, so clear can find and remove it, newest first.
 import argparse, csv, hashlib, io, ipaddress, itertools, json, os, re, secrets, stat, subprocess, sys, time
 
 import portal as shared
-import site_lists, site_network
+import site_end, site_lists, site_network, site_retag, site_retire
 from portal import DDI, ENV, FINAL, HERE, JSON_OUT, RUNS, Parser, Stop, account, matching, portal, rows, save, say, words
 
 API = sys.modules[__name__]
@@ -21,10 +21,12 @@ ADDED = ("A", "AAAA", "CNAME", "PTR", "TXT", "MX")
 KINDS = {"record": "dns/record", "block": "ipam/address_block", "reserve": "ipam/address"}
 WORDS = {"ipam/subnet": "Subnets", "ipam/range": "DHCP ranges",
          "dns/record": "DNS records", "ipam/address_block": "Address blocks", "ipam/address": "Reserved addresses"}
+DEMO = ""        # the open demo a job belongs to, so that ending the call can undo it
 CHANGES = ENV("NIOSX_CHANGES_DIR") or os.path.join(HERE, "changes")
 NAME = r"(?=.{1,253}$)[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?"
-NOUN = {"network": "network", "lists": "list change", "zone": "zone copy", "bulk": "bulk run", "one": "single addition"}
-EMPTY = {"network": "No networks to clear.", "lists": "No list changes to clear.",
+NOUN = {"retag": "tag change", "retire": "zone retirement", "network": "network", "lists": "list change",
+        "zone": "zone copy", "bulk": "bulk run", "one": "single addition"}
+EMPTY = {"retag": "No tag changes to clear.", "network": "No networks to clear.", "lists": "No list changes to clear.",
          "zone": "No zone copies to clear.", "bulk": "No bulk runs to clear.", "one": "No single additions to clear."}
 
 
@@ -86,6 +88,8 @@ def new_run(job, name, region, acct, ticket, **more):
     run = dict({"run": "%s-%s-%s" % (job, time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(2)), "job": job,
                 "name": name, "region": region, "account": acct, "ticket": ticket, "status": "building", "created": time.time(),
                 "made": []}, **more)
+    if DEMO:
+        run["demo"] = DEMO
     save(run)
     return run
 
@@ -107,7 +111,7 @@ def make(run, step, kind, text, body, ticket):
         raise Stop(text + (" is already there, so it was left alone." if code == 409 else
                            " was refused by the Portal (%d%s)." % (code, ": " + str(why)[:200] if why else "")))
     if code not in (200, 201) or not oid:
-        raise Stop("%s got no clear answer from the Portal (%s). Clear will look for it." % (text, code or "none"))
+        raise Stop("%s got no clear answer from the Portal (%s). Undo will look for it." % (text, code or "none"))
     entry["id"] = oid
     save(run)
     return oid
@@ -138,6 +142,14 @@ def clear(c):
         needs_ticket(c)
     if c.job == "lists":
         return site_lists.clear(API, c)
+    if c.job == "retag":
+        return site_retag.clear(API, c)
+    if c.job == "zone":
+        run = shared.load(c.run, "zone")
+        if run.get("job") == "retire":
+            return site_retire.clear(c, run)
+        if run.get("job") == "zone" and run.get("source_id") and run["status"] != "cleared":
+            site_retire.protect(run)
     return shared.clear(c, c.job, TAG, NOUN[c.job], c.ticket or "")
 
 
@@ -169,15 +181,22 @@ def data_of(r):
     return {k: v for k, v in data.items() if k != "serial"} if (r.get("type") or "").upper() == "SOA" else data
 
 
-def records(zone, fqdn):
+def raw_records(zone, fqdn, backup=False):
     """Every record of a zone, page by page until an empty page. A read that is not complete stops it."""
     try:
-        found = shared.every("the records of " + fqdn, DDI + "dns/record", most=LIMIT, _filter='zone=="%s"' % zone,
-                             _fields="id,name_in_zone,type,rdata,ttl,comment,tags,disabled")
+        fields = {} if backup else dict(_fields="id,name_in_zone,type,rdata,ttl,comment,tags,disabled")
+        found = shared.every("the records of " + fqdn, DDI + "dns/record", most=LIMIT,
+                             _filter='zone=="%s"' % zone, **fields)
     except Stop as e:
         raise Stop("%s Nothing is copied until every record can be read." % e)
     if len(found) > LIMIT:
         raise Stop("%s has more than 5,000 records. Copy up to 5,000 at a time." % fqdn)
+    return found
+
+
+def records(zone, fqdn, found=None):
+    if found is None:
+        found = raw_records(zone, fqdn)
     return sorted(({"id": r.get("id"), "name": (r.get("name_in_zone") or "@").lower(),
                     "type": (r.get("type") or "").upper(), "rdata": data_of(r), "ttl": r.get("ttl"),
                     "comment": r.get("comment") or "", "disabled": bool(r.get("disabled")),
@@ -198,6 +217,8 @@ def norm(k, v):
 
 def same(a, b):
     """Same data, TTL, on or off, comment and the person's tags."""
+    if a["rdata"].keys() != b["rdata"].keys():
+        return False
     return all(a[k] == b[k] for k in ("ttl", "disabled", "comment", "tags")) and all(
         norm(k, v) == norm(k, b["rdata"].get(k)) for k, v in a["rdata"].items())
 
@@ -239,7 +260,7 @@ def survey(c):
     s = {"account": account()}
     s["from_view"], s["to_view"] = view_id(c.view), view_id(c.to_view or c.view)
     if (c.zone, s["from_view"]) == (c.to_zone, s["to_view"]):
-        raise Stop("That is the same zone. Give a different --to-zone or --to-view.")
+        raise Stop("That is the same zone. Give the copy another name, or another view.")
     s["src"] = zone_in(c.zone, s["from_view"], "copied")
     if not s["src"]:
         raise Stop("DNS zone %s was not found in view %s." % (c.zone, c.view))
@@ -283,7 +304,10 @@ def zone_copy(c):
     s = survey(c)
     use_plan("zone", c, s["account"], s["state"])
     run = new_run("zone", c.to_zone, c.to_view or c.view, s["account"], c.ticket or "",
-                  source="%s in view %s" % (c.zone, c.view))
+                  source="%s in view %s" % (c.zone, c.view), source_id=s["src"]["id"],
+                  source_view=s["from_view"], dest_view=s["to_view"],
+                  omitted=next(("%s %s" % (r["type"], full(r["name"], c.zone))
+                                for r in s["left"] + s["skipped"]), ""))
     step = "zone"
     try:
         if s["dst"]:
@@ -293,6 +317,7 @@ def zone_copy(c):
             zone = make(run, step, "dns/auth_zone", "DNS zone " + where(c),
                         {"fqdn": c.to_zone, "view": s["to_view"], "primary_type": "cloud"}, c.ticket)
             say(step, "ok", "DNS zone " + where(c), zone)
+        run["dest_id"] = zone
         step, copied = "record", []
         for t, group in itertools.groupby(s["todo"], key=lambda r: r["type"]):
             group = list(group)
@@ -322,7 +347,9 @@ def zone_copy(c):
         missing = compare(s["a"], back)[1]
         if missing:
             raise Stop("Read back: %d records are not in %s." % (len(missing), c.to_zone))
-        say(step, "ok", "Read back: every record that could be copied is in " + where(c))
+        say(step, "ok", "Read back: every record that could be copied is in " + where(c)
+            + ". To disable or delete the old zone, first run ./niosx zone retire-plan --run "
+            + run["run"] + " --action disable (or use delete).")
         run["status"] = "built"
     except (Exception, KeyboardInterrupt) as e:
         say(step, "fail", words(e))
@@ -393,6 +420,10 @@ def item(row, seen, reads):
         if any(r.get("type") == rtype and all(norm(k, v) == norm(k, (r.get("rdata") or {}).get(k))
                                               for k, v in data.items()) for r in there):
             raise ValueError("it is already there")
+        old = [", ".join(str(v) for v in (r.get("rdata") or {}).values()) for r in there if r.get("type") == rtype]
+        if old and rtype in ("A", "AAAA"):
+            seen.setdefault("notes", []).append("%s already points to %s. This adds one more address, so both will answer." % (
+                full(name or "@", place.rstrip(".")), " and ".join(old)))
         if there and (rtype == "CNAME" or any(r.get("type") == "CNAME" for r in there)):
             raise ValueError("a CNAME must be the only record at its name, and %s already has %s" % (
                 full(name or "@", place.rstrip(".")), " and ".join(sorted({r.get("type") or "?" for r in there}))))
@@ -471,26 +502,40 @@ def bulk_survey(c):
         try:
             text_, kind, body, same_as, at = item(row, seen, reads)
         except ValueError as e:
-            bad.append("Row %d: %s." % (n, e))
+            bad.append((n, "%s." % e))
             continue
         if same_as in keys:
-            bad.append("Row %d: the same as row %d." % (n, keys[same_as]))
+            bad.append((n, "the same as row %d." % keys[same_as]))
             continue
         if at in names and "CNAME" in (body["type"], names[at][1]):
-            bad.append("Row %d: the same name as row %d, and a CNAME must be the only record at its name."
-                       % (n, names[at][0]))
+            bad.append((n, "the same name as row %d, and a CNAME must be the only record at its name." % names[at][0]))
             continue
         keys[same_as] = n
         if at:
             names.setdefault(at, (n, body["type"]))
         s["items"].append((text_, kind, body))
-    for line in bad[:SHOWN]:
-        say("row", "fail", line)
+    same_fault = {}
+    for n, why in bad:                      # one line per fault, not one per row
+        same_fault.setdefault(why, []).append(n)
+    for why, at in list(same_fault.items())[:SHOWN]:
+        say("row", "fail", "%s: %s" % (spans(at), why))
     if bad:
         raise Stop("%d of %d rows cannot be added, so nothing will be. Fix %s and plan again."
                    % (len(bad), len(table), "them" if len(bad) > 1 else "it"))
-    s["state"] = digest(s["account"], c.file, text, s["items"], reads)
+    s["state"], s["notes"] = digest(s["account"], c.file, text, s["items"], reads), seen.get("notes", [])
     return s
+
+
+def spans(numbers):
+    """[2, 3, 4, 7] is Rows 2 to 4, 7."""
+    parts = []
+    for n in numbers:
+        if parts and parts[-1][1] == n - 1:
+            parts[-1][1] = n
+        else:
+            parts.append([n, n])
+    return "Row%s %s" % ("s" if len(numbers) > 1 else "", ", ".join(
+        str(a) if a == b else "%d to %d" % (a, b) for a, b in parts))
 
 
 def survey_additions(c):
@@ -506,7 +551,7 @@ def counts(items):
 
 def bulk_plan(c):
     s = survey_additions(c)
-    listed([("add", "ok", "Adds " + i[0]) for i in s["items"]])
+    listed([("add", "ok", "Adds " + i[0]) for i in s["items"]] + [("note", "skip", n) for n in s.get("notes", [])])
     check = keep_plan(c.job, s["account"], s["state"])
     if not JSON_OUT and c.job in ("one", "network"):
         print("Within 5 minutes, repeat the command with apply instead of plan and add --check " + check)
@@ -544,6 +589,10 @@ def bulk_apply(c):
     return ok, run["run"]
 
 
+def recorded(owner):
+    return site_end.recorded(owner)
+
+
 def runs(c):
     """Run ids end in a local timestamp and random suffix, including older demos."""
     entries = []
@@ -559,9 +608,12 @@ def runs(c):
                 raise ValueError
             stamp = time.strptime(run["run"][-20:-5], "%Y%m%d-%H%M%S")
             what = "copy of " + run["source"].split(" in view ")[0] if job == "zone" else run["name"]
-            entry = dict(job=job, run=run["run"], made=len(run["made"]),
-                         when=time.strftime("%Y-%m-%d %H:%M:%S", stamp), what=what)
-            entries.append((float(run.get("created", time.mktime(stamp))), entry))
+            created = float(run.get("created", time.mktime(stamp)))
+            entry = dict(job=job, run=run["run"], made=len(run["made"]), when=time.strftime("%Y-%m-%d %H:%M:%S", stamp),
+                         what=what, at=int(created), call=run.get("demo", ""), state=run["status"],
+                         text=site_end.describe(run), space=run.get("space", ""), zone=run.get("zone", ""),
+                         block=run.get("block", ""))
+            entries.append((created, entry))
         except (Stop, KeyError, ValueError, TypeError, AttributeError, OverflowError):
             FINAL["text"] = "Some run records could not be read. The list may be incomplete."
     if not JSON_OUT and "text" in FINAL:
@@ -597,6 +649,14 @@ def parse():
         if cmd == "copy":
             s.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
             s.add_argument("--ticket", type=ticket, help="ticket number, saved as the change_ref tag")
+    for cmd in ("retire-plan", "retire"):
+        s = zone.add_parser(cmd, help="check or retire the original zone after a copy", allow_abbrev=False)
+        s.add_argument("--run", required=True, type=run_id)
+        s.add_argument("--action", required=True, choices=("disable", "delete"))
+        if cmd == "retire":
+            s.add_argument("--word", required=True)
+            s.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
+            s.add_argument("--ticket", type=ticket)
     bulk = jobs.add_parser("bulk", help="add many from a file in changes/").add_subparsers(dest="cmd",
                                                                                             required=True)
     single = jobs.add_parser("one", help="add one record, reservation or block").add_subparsers(
@@ -619,7 +679,7 @@ def parse():
                 parser.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
                 parser.add_argument("--ticket", type=ticket, help="ticket number, saved as the change_ref tag")
     additions = {}
-    for name, module in (("network", site_network), ("lists", site_lists)):
+    for name, module in (("network", site_network), ("lists", site_lists), ("retag", site_retag)):
         actions = jobs.add_parser(name).add_subparsers(dest="cmd", required=True)
         additions[name] = actions
         module.arguments(actions.add_parser("plan"))
@@ -635,11 +695,21 @@ def parse():
     history = jobs.add_parser("runs", help="list all runs not cleared yet")
     history.set_defaults(cmd="runs")
     history.add_argument("--json", action="store_true", help="one JSON object per line")
+    last = jobs.add_parser("end", help="undo every job of one demo, then the demo itself")
+    last.set_defaults(cmd="end")
+    last.add_argument("--run", required=True, type=run_id, help="the demo's run id")
+    last.add_argument("--dry-run", action="store_true", help="show what would go, undo nothing")
+    last.add_argument("--check", help="the check the dry run gave: stop if anything changed since")
+    last.add_argument("--ticket", type=ticket, help="ticket number, saved in the run records")
+    last.add_argument("--json", action="store_true", help="one JSON object per line")
     for job in (zone, bulk, single, *additions.values()):
+        for cmd in {"copy", "retire", "apply"} & set(job.choices):
+            job.choices[cmd].add_argument("--demo", type=run_id, help="run id of the demo it belongs to")
         s = job.add_parser("clear", help="remove what one run added, newest first")
         s.add_argument("--run", required=True, type=run_id)
         s.add_argument("--dry-run", action="store_true", help="show what would go, remove nothing")
-        s.add_argument("--forget", metavar="MARK", help="drop the one object with this mark from the record, if it "
+        if job != additions["retag"]:
+            s.add_argument("--forget", metavar="MARK", help="drop the one object with this mark from the record, if it "
                            "cannot be found: only when you know its create never landed")
         s.add_argument("--ticket", type=ticket, help="ticket number, saved in the run record")
         job.add_parser("status", help="runs not cleared yet").add_argument("--run", type=run_id)
@@ -649,18 +719,29 @@ def parse():
 
 
 def command(c):
+    global DEMO
+    DEMO = getattr(c, "demo", None) or ""
+    if DEMO and shared.load(DEMO).get("job"):
+        raise Stop("--demo takes the run id of a demo.")
+    if c.job == "end":
+        if not c.dry_run:
+            needs_ticket(c)
+        return site_end.end(API, c)
     if c.job == "compare":
         return site_network.compare(API, c)
-    if c.job == "lists":
+    if c.cmd in ("retire-plan", "retire"):
+        return site_retire.retire(API, c)
+    if c.job in ("lists", "retag"):
+        module = site_lists if c.job == "lists" else site_retag
         if c.cmd == "plan":
-            return site_lists.plan(API, c)
+            return module.plan(API, c)
         if c.cmd == "apply":
             needs_ticket(c)
-            return site_lists.apply(API, c)
+            return module.apply(API, c)
     return {"runs": runs, "plan": zone_plan if c.job == "zone" else bulk_plan, "copy": zone_copy, "apply": bulk_apply,
             "clear": clear, "status": status}[c.cmd](c)
 
 
-shared.finish(parse, {cmd: command for cmd in ("plan", "copy", "apply", "clear", "status", "runs", "compare")},
-              ("copy", "apply", "clear"),
+shared.finish(parse, {cmd: command for cmd in ("plan", "copy", "apply", "clear", "status", "runs", "compare", "retire-plan", "retire", "end")},
+              ("copy", "apply", "clear", "retire", "end"),
               "Another build, copy or clear is running. Try again when it finishes.")

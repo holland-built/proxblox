@@ -1,331 +1,249 @@
-// node hub-app/tests/page.mjs
+// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed]
+// The page on its own practice server: one whole call, what goes wrong, or several demos. Without arguments, all of them, 4 at a time.
 import assert from 'node:assert/strict'
-import {execFileSync} from 'node:child_process'
-import {createRequire} from 'node:module'
-import {existsSync, readdirSync} from 'node:fs'
-import {mkdir} from 'node:fs/promises'
+import {execFile, spawn} from 'node:child_process'
+import {existsSync, mkdtempSync, readdirSync, rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
-import {mock} from './page_mock.mjs'
+import {hands, playwright, wholeCall} from './call.mjs'
 
-const root = execFileSync('npm', ['root', '-g'], {encoding: 'utf8'}).trim()
-const {chromium, webkit} = createRequire(import.meta.url)(root + '/@playwright/test/node_modules/playwright')
-const out = fileURLToPath(new URL('out/', import.meta.url))
-await mkdir(out, {recursive: true})
-const server = mock()
+const [, self, engine, width, how] = process.argv
+if (!engine) {
+    const jobs = ['webkit', 'chromium'].flatMap(engine => [1440, 1280, 390, 320].flatMap(width =>
+        ({1440: ['mouse', 'keyboard', 'faults', 'mixed'], 390: ['mouse', 'keyboard', 'faults']}[width] || ['mouse']).map(how => [engine, width, how])))
+    let failed = 0
+    await Promise.all([1, 2, 3, 4].map(async () => {
+        while (jobs.length) {
+            const job = jobs.shift()
+            await new Promise(resolve => execFile(process.execPath, [self, ...job.map(String)], (error, out, err) => {
+                console.log(...job, error ? 'FAILED\n' + out + err : 'passed')
+                failed += !!error
+                resolve()
+            }))
+        }
+    }))
+    process.exit(failed ? 1 : 0)
+}
+
+const data = mkdtempSync(tmpdir() + '/proxblox-page-')
+const app = fileURLToPath(new URL('..', import.meta.url))
+const server = spawn('python3', ['-c', `
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import server
+http = server.serve(("127.0.0.1", 0), Path(sys.argv[2]))
+print(http.server_address[1], flush=True)
+http.serve_forever()`, app, data], {env: {...process.env, HUB_DEMO: '1'}, stdio: ['ignore', 'pipe', 'inherit']})
+const url = 'http://127.0.0.1:' + String(await new Promise(resolve => server.stdout.once('data', resolve))).trim() + '/'
+
+const options = {}
+if (engine === 'webkit' && !existsSync(playwright.webkit.executablePath())) {
+    const cache = process.env.HOME + '/Library/Caches/ms-playwright/'
+    const installed = readdirSync(cache).filter(name => name.startsWith('webkit-')).sort().at(-1)
+    options.executablePath = process.env.WEBKIT_PATH || cache + installed + '/pw_run.sh'
+}
+const browser = await playwright[engine].launch(options)
+const page = await browser.newPage({viewport: {width: +width, height: +width > 1000 ? 900 : 844}, reducedMotion: 'reduce'})
 try {
-    for (const engine of [webkit, chromium]) {
-        const options = {}
-        if (engine === webkit && !existsSync(webkit.executablePath())) {
-            const cache = process.env.HOME + '/Library/Caches/ms-playwright/'
-            const installed = readdirSync(cache).filter(name => name.startsWith('webkit-')).sort().at(-1)
-            options.executablePath = process.env.WEBKIT_PATH || cache + installed + '/pw_run.sh'
-        }
-        const browser = await engine.launch(options)
-        try {
-            for (const width of [1440, 390, 320]) for (const keyboard of [false, true]) {
-                const viewport = {width, height: width === 1440 ? 900 : 844}
-                const page = await browser.newPage({viewport, deviceScaleFactor: 2, reducedMotion: 'reduce'})
-                console.log(engine.name(), width, keyboard ? 'keyboard' : 'mouse')
-                await walk(page, keyboard)
-                await page.close()
-                console.log('passed')
-            }
-        } finally { await browser.close() }
-    }
-} finally { server.close() }
+    const hand = hands(page, how === 'keyboard')
+    await page.goto(url)
+    const more = {faults, mixed}[how]
+    if (more) {
+        await hand.fill('Your initials', 'sample')
+        await page.keyboard.press('Tab')
+        await page.locator('option[value="sample-251"]').waitFor({state: 'attached'})
+        await more({...hand, open: async () => { await page.goto('about:blank'); await page.goto(url); await hand.idle() }})
+    } else await wholeCall(hand)
+} catch (error) {
+    console.log(await page.locator('body').innerText())
+    throw error
+} finally {
+    await browser.close()
+    server.kill()
+    rmSync(data, {recursive: true, force: true})
+}
 
-async function walk(page, keyboard) {
-    const errors = []
-    page.setDefaultTimeout(4000)
-    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
-    page.on('pageerror', e => errors.push(e.message))
-    const calls = []
-    page.on('request', req => {
-        if (req.method() === 'POST') calls.push({path: new URL(req.url()).pathname, ...req.postDataJSON()})
-    })
-    const width = page.viewportSize().width
-    const engine = page.context().browser().browserType().name()
-    const text = value => page.getByText(value, {exact: typeof value === 'string'}).first()
-    const control = name => page.getByRole('button', {name, exact: true})
-    const field = name => page.getByLabel(name, {exact: true})
-    async function check() {
-        await page.locator('main:not([inert])').waitFor()
-        assert.deepEqual(errors, [])
-        const problems = await page.evaluate(() => {
-            const result = []
-            if (document.documentElement.scrollWidth > innerWidth) result.push('Sideways scroll')
-            if (document.querySelector('header b').getClientRects().length > 1 || document.querySelector('header b').offsetHeight > 40) result.push('Name wraps')
-            const rows = new Set([...document.querySelectorAll('nav button')].map(node => node.offsetTop)).size
-            if (innerWidth >= 1280 && rows > 1) result.push('Menu wraps')
-            for (const node of document.querySelectorAll('a,button,input,select,textarea')) {
-                if (node.closest('[hidden]')) continue
-                const {height, width} = node.getBoundingClientRect()
-                if (width < 44 || height < 44) result.push(node.outerHTML)
-                if (node.matches('input,select,textarea') && !node.labels.length) result.push('Unlabelled ' + node.name)
-            }
-            return result
+// The real server answers, and one reply is changed on its way to the page.
+async function faults({page, calls, see, check, press, go, fill, heading, agree, open}) {
+    async function wrong(path, change, act) {
+        const route = '**/api/' + path
+        await page.route(route, async route => {
+            const real = await route.fetch()
+            const body = (await real.text()).trim().split('\n').map(line => JSON.parse(line))
+            const changed = change(body)
+            await route.fulfill({response: real, body: typeof changed === 'string' ? changed : changed.map(line => JSON.stringify(line)).join('\n') + '\n'})
         })
-        assert.deepEqual(problems, [])
+        try { await act() } finally { await page.unroute(route) }
     }
-    async function see(value) {
-        await text(value).waitFor()
+    const state = change => ([body]) => [{...body, ...change}]
+
+    for (const [key, help] of [['missing', 'Add your key.'], ['rejected', 'The Portal rejected this key.'], ['unreachable', 'Cannot reach the Portal.']])
+        await wrong('state', state({key, key_help: help}), async () => { await open(); await see(help); await check() })
+    await wrong('state', state({busy: true}), async () => { await open(); await heading('A job is running'); await check() })
+    await open()
+    await wrong('servers', lines => lines.slice(-1), async () => {
+        await open()
+        await see(/None of your lab servers can answer now/)
+        await fill('Customer or call name', 'Søren & Co')
+        await see('It will be called sample-s-ren-co.')
+        await fill('Customer or call name', 'A very long customer name that goes on')
+        await agree('Build demo')
+        await see('Ready to show.')
+        assert.equal(await page.locator('.walk .number').count(), 4, 'no server, no live answer')
+    })
+    await wrong('state', state({practice: false, account: 'Sample account'}), async () => {
+        await open()
+        const links = page.getByRole('link', {name: /^Open in Portal/})
+        assert.equal(await links.count(), 4)
+        for (const node of await links.all()) assert.match(await node.getAttribute('href'), /^https:\/\/csp\.infoblox\.com\/#\/(perspective\/ipam|dns\/views)\//)
         await check()
-    }
-    async function tabTo(locator) {
-        await locator.waitFor()
-        for (let n = 0; n < 30; n++) {
-            if (await locator.evaluate(node => node === document.activeElement)) {
-                assert(await locator.evaluate(node => getComputedStyle(node).outlineStyle !== 'none'))
-                return
-            }
-            await page.keyboard.press(engine === 'webkit' ? 'Alt+Tab' : 'Tab')
-        }
-        throw Error('Cannot tab to ' + locator)
-    }
-    async function activate(name) {
+    })
+    const partial = status => lines => lines.map(line => line.job === 'demo' ? {...line, state: status} : line)
+    await wrong('history', partial('building'), async () => {
+        await open()
+        await see(/The build stopped part way/)
+        assert.equal(await page.getByText('Ready to show.').count(), 0)
         await check()
-        const locator = control(name)
-        if (keyboard) {
-            await tabTo(locator)
-            await page.keyboard.press('Enter')
-        } else await locator.click()
+    })
+    await wrong('history', partial('clearing'), async () => { await open(); await see(/Undo stopped part way/); await check() })
+    await wrong('history', lines => [...lines.slice(0, -1), {...lines.at(-1), text: 'Some run records could not be read.'}],
+        async () => { await open(); await see('Some run records could not be read.') })
+    await wrong('check', lines => [{step: 'block', state: 'fail', text: 'The address block changed.'}, {...lines.at(-1), ok: false, ready: false}],
+        async () => { await open(); await see('Not ready to show.'); await see(/The address block changed/); await check() })
+    await wrong('check', lines => [...lines.slice(0, -1), {...lines.at(-1), ok: false, ready: false, unconfirmed: [{text: 'DNS zone', mark: 'mark-1'}]}], async () => {
+        await open()
+        await see(/If you checked that DNS zone was never made/)
+        await press(/^It was never made/)
+        await see(/no unconfirmed object/)
+        assert.equal(calls.at(-1).forget, 'mark-1')
+        assert.equal(calls.at(-1).dry_run, true)
+    })
+    await open()
+    await press('Undo this demo')
+    await see(/things will be removed/)
+    await wrong('clear', lines => JSON.stringify(lines[0]) + '\n', async () => {
+        await press('Undo this demo')
+        await heading('This stopped part way')
+        await see(/connection stopped/)
+        await check()
+    })
+    await go('See Undo')
+    await see('Nothing to undo. Nothing you made here is left.')
+
+    // Without a demo the same forms work, starting empty.
+    await go('Make changes')
+    assert.equal(await page.getByLabel('Zone', {exact: true}).inputValue(), '')
+    await go('Add many at once')
+    await page.getByLabel('Or pick a CSV file').setInputFiles({name: 'my names.csv', mimeType: 'text/csv',
+        buffer: Buffer.from('kind,where,name,type,value\nrecord,example.com,desk,A,192.0.2.12\nreserve,practice,printer,,192.0.2.18\n')})
+    await press('See the plan')
+    await see('2 things will be added.')
+    await press('Cancel')
+    await heading('Add many at once')
+    assert.equal(await page.getByLabel('Or pick a CSV file').evaluate(node => node.files[0].name), 'my names.csv', 'Cancel keeps the file')
+    await agree('Add all', '2 things will be added.')
+    await see('Added 2 items.')
+    await go('Reserve an IP')
+    await fill('IP space', 'practice')
+    await fill('Address', '192.0.2.19')
+    await agree('Reserve address')
+    await see(/^Added 192\.0\.2\.19/)
+    await go('Add an address block')
+    await fill('IP space', 'practice')
+    await fill('Block and size', '198.51.100.0/24')
+    await fill('Name', 'branch')
+    await agree('Add block')
+    await see(/^Added 198\.51\.100\.0\/24/)
+    await go(/^Your initials/)
+    await see(/Undo it first/)
+    await go('See Undo')
+    for (let left = 3; left; left--) {
+        assert.equal(await page.locator('tbody tr').count(), left)
+        await press(/^Undo: /)
+        await page.locator('.big').waitFor()
+        await press('Undo')
+        await see(/^Undone: /)
     }
-    async function type(name, value) {
-        const locator = field(name)
-        if (keyboard) {
-            await tabTo(locator)
-            await page.keyboard.type(value)
-        } else await locator.fill(value)
-    }
-    async function open(state) {
-        const response = await page.goto('http://127.0.0.1:18090/?case=' + state)
-        assert.equal(response.status(), 200)
-        await page.getByRole('heading', {level: 1}).waitFor()
-    }
-    await page.clock.setFixedTime(new Date(2026, 0, 1, 9, 42))
-    await open('')
-    await see('Ready to show.')
-    if (!keyboard && engine === 'chromium' && width !== 320) {
-        await page.evaluate(() => document.fonts.ready)
-        await page.screenshot({path: out + (width === 1440 ? 'desktop' : 'phone') + '.png', fullPage: true})
-    }
-    assert.equal(await page.locator('.walk li').count(), 5)
-    const links = await page.getByRole('link', {name: /Open in Portal/}).evaluateAll(nodes => nodes.map(n => n.href))
-    const uuid = '/00000000-0000-4000-8000-00000000000'
-    assert.deepEqual(links, ['perspective/ipam/address_space/ipam/ip_space' + uuid + 1,
-        'perspective/ipam/address_space/ipam/address_block' + uuid + 2, 'dns/views/object/dns/auth_zone' + uuid + 3,
-        'dns/views/object/dns/auth_zone' + uuid + 3].map(path => 'https://csp.infoblox.com/#/' + path))
-    await activate('Check again')
-    await see('Ready to show.')
-    await activate('Ask it now')
-    await see(/server answered/)
-    await activate('Other demos')
-    await see('Your demos')
-    await activate('Show: demo-site')
-    await see('Ready to show.')
-    await activate('Clear this demo')
-    await see('Remove demo-site')
-    assert.equal(calls.at(-1).dry_run, true)
-    await activate('Cancel')
-    await see('Ready to show.')
-    await activate('Clear this demo')
-    await see('Remove demo-site')
-    await activate('Clear demo')
-    await see('Cleared.')
-    await see('New demo')
-    assert(calls.some(call => call.dry_run === false && call.confirm))
-    await open('no-key')
-    await see(/Add your Infoblox Portal key/)
-    await activate('Copy a DNS zone')
-    await see('Zone to copy')
-    await open('rejected')
-    await see(/Portal rejected/)
-    await open('offline')
-    await see(/Portal is unreachable/)
-    await open('no-owner')
-    await type('Name or initials', 'lab')
-    await activate('Save name')
-    await see(/lab, SE Americas/)
-    await open('busy')
-    await see('A job is running')
-    await open('practice')
-    await see('Made-up data')
-    assert.equal(await page.locator('main a').count(), 0)
-    assert.equal(await page.locator('main button:disabled').count(), 4)
-    await activate('Servers')
-    await see('Made-up data')
-    await see('error')
-    await see('No DNS')
-    await open('no-hosts')
-    await activate('Servers')
-    await see('No lab servers found.')
-    await open('five')
-    await activate('Other demos')
-    await see('Your demos')
-    assert.equal(await page.locator('tbody tr').count(), 5)
-    await activate('Show: elm')
-    await see('elm')
-    await activate('Other demos')
-    await activate('Clear: blue')
-    await see('Remove blue')
-    await activate('Clear demo')
-    await see('Cleared.')
-    await open('partial')
-    await see(/Stopped part way/)
-    assert.equal(await text('Ready to show.').count(), 0)
-    await activate('Clear this demo')
-    await see('Remove demo-site')
-    await open('unreadable')
-    await see('Run record cannot be read.')
-    assert.equal(await text('Ready to show.').count(), 0)
-    await activate('Other demos')
-    await see('Your demos')
-    await open('clearing')
-    await see(/Clear stopped part way/)
-    assert.equal(await text('Ready to show.').count(), 0)
-    await open('changed')
-    await see(/address block changed/)
-    assert.equal(await text('Ready to show.').count(), 0)
-    await open('unconfirmed')
-    await activate('It was never made: DNS zone')
-    await see('Drop the unconfirmed entry.')
-    assert.equal(calls.at(-1).forget, 'mark-1')
-    assert.equal(calls.at(-1).dry_run, true)
-    await activate('It was never made')
-    await see(/Entry forgotten/)
-    assert(calls.some(call => call.forget && call.dry_run === false && call.confirm))
-    await activate('Clear this demo')
-    await see('Remove demo-site')
-    await activate('Clear demo')
-    await see('Cleared.')
-    await open('no-server')
-    await see('Ready to show.')
-    assert.equal(await control('Ask it now').count(), 0)
-    assert.equal(await page.locator('.walk li').count(), 4)
-    for (const [state, answer] of [['dns-fail', /No answer from/], ['wrong', /Wrong answer/]]) {
-        await open(state)
-        await activate('Ask it now')
-        await see(answer)
+    await go(/^Your initials/)
+    await fill('Initials', 'other')
+    await press('Save')
+    await heading('Prepare a customer demo')
+    await check()
+}
+
+// Two demos and work for neither. Undoing one leaves the rest. Then what Back, a second tab and a deleted zone do.
+async function mixed({page, see, press, go, fill, heading, agree, idle, open}) {
+    for (const name of ['First', 'Second']) {
+        await open()
+        if (name === 'Second') await go('New demo')
+        await fill('Customer or call name', name)
+        await agree('Build demo')
         await see('Ready to show.')
     }
-    await open('long')
-    await see('very-long-demonstration-site')
-    await activate('New demo')
-    await see('New demo')
-    assert.equal(await page.getByRole('combobox', {name: 'Lab server'}).inputValue(), '')
-    assert.equal(await page.locator('option:disabled').count(), 2)
-    if (keyboard) {
-        await tabTo(page.getByRole('combobox', {name: 'Lab server'}))
-        await page.keyboard.press('d')
-    } else await page.getByRole('combobox', {name: 'Lab server'}).selectOption('demo-250')
-    await type('Customer or call name', 'new-call')
-    await activate('See the plan')
-    await see('IP space for new-call')
-    assert.equal(calls.at(-1).server, 'demo-250')
-    await activate('Cancel')
-    assert.equal(await field('Customer or call name').inputValue(), 'new-call')
-    await activate('See the plan')
-    await see('IP space for new-call')
-    await activate('Build demo')
-    await see('new-call')
-    await see('A live answer')
-    await activate('Demos')
-    await see('new-call')
-    for (const mode of ['invalid', 'error', 'slow']) {
-        await open('empty,' + mode)
-        await type('Customer or call name', 'test-demo')
-        await activate('See the plan')
-        if (mode === 'invalid') {
-            await see(/already in use/)
-            assert.equal(await control('Build demo').count(), 0)
-            continue
-        }
-        await see('IP space for test-demo')
-        assert.equal(calls.at(-1).path, '/api/plan')
-        await activate('Build demo')
-        if (mode === 'error') {
-            await see(/connection stopped/)
-            await activate('Check past runs')
-            await see('New demo')
-        } else {
-            await text('Making the first item…').waitFor()
-            assert(await page.locator('main[inert]').count())
-            await see('Ready to show.')
-            assert.equal(await control('Ask it now').count(), 0)
-        }
-    }
-    await activate('Copy a DNS zone')
-    await type('Zone to copy', 'example.com')
-    await type('New zone name', 'test.example.com')
-    await activate('See the plan')
-    await see('Copy to test.example.com')
-    await activate('Copy zone')
-    await see('Zone copied.')
-    await activate('Clear: test.example.com')
-    await see('Remove test.example.com')
-    await activate('Clear changes')
-    await see('Cleared.')
-    await activate('Add many')
-    await see('kind,where,name,type,value')
-    await activate('See the plan')
-    await see('Choose a CSV file first.')
-    const chooser = page.waitForEvent('filechooser')
-    const input = page.locator('input[type=file]')
-    if (keyboard) {
-        await tabTo(input)
-        await page.keyboard.press('Enter')
-    } else await input.click()
-    const csv = 'kind,where,name,type,value\nrecord,example.com,www,A,192.0.2.1\n'
-    await (await chooser).setFiles({name: 'names.csv', mimeType: 'text/csv', buffer: Buffer.from(csv)})
-    await activate('See the plan')
-    await see('Add from names.csv')
-    assert(calls.some(call => call.text === csv))
-    await activate('Add items')
-    await see('Items added.')
-    await activate('Clear: names.csv')
-    await see('Remove names.csv')
-    await activate('Clear changes')
-    await see('Cleared.')
-    await activate('Add one')
-    await type('Zone', 'example.com')
-    await type('Name', 'web')
-    await type('Value', '192.0.2.12')
-    await type('Ticket number (optional)', 'CHG-1')
-    await activate('See the plan')
-    await see('Add web')
-    assert.equal(calls.at(-1).ticket, 'CHG-1')
-    await activate('Add')
-    await see('Added A record web.example.com → 192.0.2.12')
-    await activate('Undo')
-    await see('2026-01-01 09:42:00')
-    await activate('Undo: web')
-    await see('Remove web')
-    const preview = calls.at(-1)
-    assert.equal(preview.dry_run, true)
-    await activate('Confirm undo')
-    await see('Cleared.')
-    assert(calls.some(c => c.run === preview.run && c.job === 'one' && c.confirm && c.dry_run === false))
-    assert.equal(await control('Undo: web').count(), 0)
-    await activate('Create a network')
-    await type('IP space', 'practice')
-    await type('Address with size', '198.51.100.0/24')
-    await type('Name', 'branch')
-    await activate('See the plan')
-    await see('Add branch')
-    await activate('Create network')
-    await see('Created 198.51.100.0/24 in practice')
-    await activate('Block websites')
-    await type('List name', 'web')
-    await type('Domains, one per line or comma-separated', 'www.example.com')
-    await activate('See the plan')
-    await see('Add web')
-    await activate('Save list')
-    await see('Saved demo-web')
-    await activate('Compare a site')
-    await type('IP space', 'practice')
-    await activate('Compare')
-    await see('Extra subnet 198.51.100.0/24.')
-    assert.equal(calls.at(-1).path, '/api/compare')
-    await activate('Demos')
+    await go('Make changes')
+    await page.locator('select[name=call]').selectOption({label: 'No demo'})
+    await idle()
+    assert.equal(await page.locator('select[name=call]').inputValue(), '')
+    await fill('Zone', 'example.com')
+    await fill('Name', 'alone')
+    await fill('Points to', '192.0.2.77')
+    await page.locator('.skip').evaluate(node => node.click())
+    await heading('Add a DNS name')
+
+    // A second tab spends the plan. The form comes back as it was, and nothing was sent.
+    await press('See the plan')
+    await see('1 thing will be added.')
+    const other = await browser.newPage()
+    await other.goto(url)
+    await other.locator('main:not([inert]) h1').waitFor()
+    await other.close()
+    await press('Add name')
+    await see('The plan is no longer fresh. See the plan again.')
+    assert.equal(await page.getByLabel('Name', {exact: true}).inputValue(), 'alone')
+    await press('See the plan')
+    await see('1 thing will be added.')
+    await page.goBack()
+    await heading('Add a DNS name')
+    await press('See the plan')
+    await see('1 thing will be added.')
+    await page.getByRole('button', {name: 'Add name'}).evaluate(node => { node.click(); node.click() })
+    await see(/^Added alone\.example\.com/)
+
+    await go('Undo')
+    await see('Not part of a demo')
+    await press('Undo this demo')       // the newest is first
+    await press('Undo this demo')
+    await heading('Nothing of yours is left for second')
+    await see(/Still there from other work: 2 jobs/)
+    await go('Demos')
+    await heading('first')
     await see('Ready to show.')
+
+    await go('Copy a zone')
+    await fill('Name of the copy', 'copy.example.org')
+    await agree('Copy zone')
+    await heading('A copy of a zone')
+    await go(/^Old zone…/)
+    await page.locator('select[name=action]').selectOption('delete')
+    await press('See the plan')
+    await see(/This cannot be undone/)
+    const act = page.getByRole('button', {name: 'Delete it'})
+    for (const word of ['disable', 'Delete']) {
+        await page.getByLabel('Type delete to go ahead').fill(word)
+        assert(await act.isDisabled())
+    }
+    await page.getByLabel('Type delete to go ahead').fill('delete')
+    await press('Delete it')
+    await see(/was deleted\. The copy is now the only one/)
+    await see(/the old one is gone/)
+    assert.equal(await page.getByRole('link', {name: /^Old zone…/}).count(), 0)
+    await see('Not ready to show.')
+    await press('Undo this demo')
+    await press('Undo this demo')
+    await heading('Nothing of yours is left for first')
+    await go('Undo')
+    await press(/^Undo: A record alone/)
+    await press('Undo')
+    await see('Nothing to undo. Nothing you made here is left.')
 }

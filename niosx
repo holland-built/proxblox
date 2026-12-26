@@ -65,6 +65,16 @@ NIOS-X on Proxmox.
         5 minutes. --ticket REF tags what it makes (needed when config.env
         says REQUIRE_TICKET=yes). Clear removes exactly what that run added.
 
+  ./niosx zone retire-plan --run COPY-ID --action disable|delete
+  ./niosx zone retire --run COPY-ID --action disable|delete --check CHECK --word WORD
+        Type the action exactly. Clear the disable run to turn the old zone
+        back on. Delete saves a private copy of the records and cannot be undone.
+
+  ./niosx retag plan|apply --space S --tag KEY --value NEW
+        [--where-tag KEY --where-value VALUE] [--under CIDR]
+        Choose at least one filter. Change up to 500 address blocks.
+        Apply needs --check. Use retag status and retag clear --run RUN-ID.
+
   ./niosx bulk plan|apply --file NAME.csv
   ./niosx bulk clear --run RUN-ID [--dry-run]
   ./niosx bulk status
@@ -106,9 +116,9 @@ case "$cmd" in
   check|status)    exec "$HERE/scripts/check-niosx.sh" "$@" ;;
   ready|show)      exec "$HERE/scripts/$cmd-niosx.sh" "$@" ;;
   demo)            exec python3 "$HERE/scripts/demo-niosx.py" "$@" ;;
-  zone|bulk|one|network|lists|compare|runs)       exec python3 "$HERE/scripts/change-niosx.py" "$cmd" "$@" ;;
+  zone|bulk|one|network|lists|retag|compare|runs|end)   exec python3 "$HERE/scripts/change-niosx.py" "$cmd" "$@" ;;
   list)            exec "$HERE/scripts/list-niosx.sh" "$@" ;;
   test)            exec "$HERE/tests/run-all.sh" "$@" ;;
-  ""|-h|--help)    usage; exit 0 ;;
+  ""|help|-h|--help)    usage; exit 0 ;;
   *) echo "!! unknown command: $cmd" >&2; echo >&2; usage >&2; exit 2 ;;
 esac

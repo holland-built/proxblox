@@ -8,9 +8,9 @@ from urllib.parse import urlsplit
 APP = Path(__file__).resolve().parent
 ROOT = APP.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-import portal
+import portal, site_retag
 
-VERSION = "1.2.2"
+VERSION = "1.3.0"
 FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
          "/style.css": ("web/style.css", "text/css"), "/icon.svg": ("icon.svg", "image/svg+xml"),
          "/inter.woff2": ("web/inter.woff2", "font/woff2")}
@@ -20,14 +20,15 @@ CSV = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,60}\.csv"
 ZONE = r"(?=.{1,253}$)[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?"
 VIEW = r"[A-Za-z0-9_.-]{1,64}"
 RUN = r"[a-z0-9-]{1,80}"
-VERB = {"demo": "build", "bulk": "apply", "zone": "copy", "one": "apply", "network": "apply", "lists": "apply"}
+VERB = {"demo": "build", "bulk": "apply", "zone": "copy", "one": "apply",
+        "network": "apply", "lists": "apply", "retag": "apply", "retire": "retire"}
 SPACE = r'[^"\\\x00-\x1f]{1,253}'
 REGION = "Americas|Europe|Asia Pacific"
 HELP = "Add your Infoblox Portal API key: save just the key in a plain text file named .proxblox-key in your home folder, then open Holland Hub again."
-UNEXPECTED = "Proxblox stopped unexpectedly. Check past runs before trying again."
+UNEXPECTED = "Proxblox stopped unexpectedly. Look at Undo before you try again."
 SECRET = re.compile(r"\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
-FIELDS = dict.fromkeys("step state text id run name region server ip job when what".split(), str)
-FIELDS.update(done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int)
+FIELDS = dict.fromkeys("step state text id run name region server ip job when what call space zone block".split(), str)
+FIELDS.update(done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
 MAX_CSV = 512 * 1024
 
 
@@ -74,11 +75,27 @@ def plain(line, hide=()):
     return clean(item, hide)
 
 
+class Wrong(ValueError):
+    """A value the person can correct, and which field it is in."""
+    def __init__(self, message, name):
+        super().__init__(message)
+        self.name = name
+
+
+HINTS = dict(name="Use letters, digits, dots or hyphens, without spaces.", owner="Use 2 to 20 letters, digits or hyphens.",
+             zone="Give a zone name such as example.com.", to_zone="Give a zone name such as copy.example.com.",
+             where="Give the full name, such as example.com or the IP space.", space="Give the name of an IP space.",
+             address="Give the first address and size, such as 192.0.2.0/24.", value="Check this value.",
+             range="Give the first and last address, such as 192.0.2.10-192.0.2.40.",
+             under="Use the first address and size, such as 192.0.2.0/24.",
+             domains="Give domains like example.com, one per line.", ticket="Use letters, digits, hyphens or underscores.")
+
+
 def field(body, key, pattern, optional=False):
     value = body.get(key, "" if optional else None)
     if isinstance(value, str) and (re.fullmatch(pattern, value) or optional and not value):
         return value
-    raise ValueError("Check the %s and try again." % key.replace("_", " "))
+    raise Wrong(HINTS.get(key, "Check the %s and try again." % key.replace("_", " ")), key)
 
 
 def command(action, body, files):
@@ -90,15 +107,16 @@ def command(action, body, files):
             args.append("--template=" + template)
         return args + ["--json"], False, False
     job = body.get("job", "demo")
-    if not isinstance(job, str) or job not in VERB:
+    if not isinstance(job, str) or job not in VERB and (job, action) != ("end", "clear"):
         raise ValueError("Choose a job from the menu.")
+    cli = "zone" if job == "retire" else job
     ticket = field(body, "ticket", r"[A-Za-z0-9_-]{1,64}", True)
     if ticket and job == "demo":
         raise ValueError("A demo does not take a ticket number.")
     args, preview, write = [], False, False
     if action in ("plan", "start"):
         preview, write = action == "plan", action == "start"
-        args = [job, "plan" if preview else VERB[job]]
+        args = [cli, "plan" if preview else VERB[job]]
         if job == "demo":
             name = field(body, "name", r"[a-z0-9][a-z0-9-]{0,28}[a-z0-9]")
             region = field(body, "region", REGION)
@@ -114,6 +132,23 @@ def command(action, body, files):
                 value = field(body, k, VIEW if k.endswith("view") else ZONE, k.endswith("view"))
                 if value:
                     args.append("--" + k.replace("_", "-") + "=" + value)
+        elif job == "retire":
+            choice = field(body, "action", "disable|delete")
+            args += ["--run=" + field(body, "run", "zone-" + RUN), "--action=" + choice]
+            if preview:
+                args[1] = "retire-plan"
+            else:
+                if body.get("word") != choice:
+                    raise ValueError("Type %s exactly to confirm." % choice)
+                args.append("--word=" + choice)
+        elif job == "retag":
+            options = {k: body.get(k) for k in ("space", "tag", "value", "where_tag", "where_value", "under")}
+            if not (options["under"] or options["where_tag"] or options["where_value"]):
+                raise Wrong("Fill in “Only blocks inside”, or a tag and its value.", "under")
+            if bool(options["where_tag"]) != bool(options["where_value"]):
+                raise Wrong("Fill in both the tag and its value.", "where_value" if options["where_tag"] else "where_tag")
+            site_retag.validate(**options)
+            args.extend("--" + k.replace("_", "-") + "=" + v for k, v in options.items() if v)
         elif job == "network":
             args += ["--kind=" + field(body, "kind", "block|subnet"),
                      "--space=" + field(body, "space", SPACE),
@@ -144,19 +179,27 @@ def command(action, body, files):
             if name not in files:
                 raise ValueError("Choose an uploaded CSV file.")
             args.append("--file=" + name)
+        call = field(body, "call", RUN, True)       # the open demo, so that ending the call undoes this too
+        if call and write and job != "demo":
+            args.append("--demo=" + call)
     elif action == "clear":
         dry = body.get("dry_run", True)
         if type(dry) is not bool:
-            raise ValueError("Preview the clear first.")
+            raise ValueError("Check what will be undone first.")
         preview, write = dry, not dry
-        args = [job, "clear", "--run=" + field(body, "run", RUN)]
+        pattern = job + "-" + RUN if job in ("retire", "retag") else RUN
+        args = [cli, *([] if job == "end" else ["clear"]), "--run=" + field(body, "run", pattern)]
         forget = field(body, "forget", r"[a-z0-9-]{1,100}", True)
+        if forget and job in ("retire", "retag", "end"):
+            raise ValueError("This job cannot forget an item.")
         if forget:
             args.append("--forget=" + forget)
         if dry:
             args.append("--dry-run")
     elif action == "runs":
-        args = [job, "status"]
+        args = [cli, "status"]
+        if job in ("retire", "retag") and "run" in body:
+            args.append("--run=" + field(body, "run", job + "-" + RUN))
     elif action == "history":
         args = ["runs"]
     elif action == "servers":
@@ -167,6 +210,9 @@ def command(action, body, files):
         args = ["demo", "check", "--run=" + field(body, "run", RUN)]
         if body.get("ask"):
             args.append("--ask")
+            name = field(body, "name", r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*", True)
+            if name:
+                args += ["--name=" + name, "--value=" + field(body, "value", r"[0-9]{1,3}(\.[0-9]{1,3}){3}")]
     if write and ticket:
         args.append("--ticket=" + ticket)
     return args + ["--json"], preview, write
@@ -238,6 +284,20 @@ class Hub(ThreadingHTTPServer):
         return dict(practice=self.practice, version=VERSION, owner=self.owner(), key=key, key_help=help_text,
                     account=account.replace(value, "[hidden]") if value else account, busy=self.busy.locked())
 
+    def forget_files(self):
+        for name in self.files():
+            (self.changes / name).unlink()
+
+    def made(self):
+        """Is anything still in the Portal? A record that cannot be read counts."""
+        for path in (self.changes.parent / "runs").glob("*.json"):
+            try:
+                if json.loads(path.read_text())["status"] != "cleared":
+                    return True
+            except (ValueError, KeyError, TypeError):
+                return True
+        return False
+
     def files(self):
         return sorted(p.name for p in self.changes.iterdir()
                       if re.fullmatch(CSV, p.name) and stat.S_ISREG(p.lstat().st_mode))
@@ -263,8 +323,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def error(self, status, message):
-        self.reply(status, {"error": message})
+    def error(self, status, message, name=""):
+        self.reply(status, dict({"error": message}, **({"field": name} if name else {})))
 
     def do_GET(self):
         path = self.path.partition("?")[0]
@@ -322,6 +382,8 @@ class Handler(BaseHTTPRequestHandler):
             held, hub.held = hub.held, None
             if action == "owner":
                 owner = field(body, "owner", r"[A-Za-z0-9-]{2,20}")
+                if hub.owner() not in ("", owner) and hub.made():
+                    return self.error(400, "Undo what you made first. Your name is part of every demo.")
                 test = subprocess.run(["bash", "-c", '. scripts/lib.sh; niosx_check_owner "$1"', "_", owner],
                                       cwd=ROOT, capture_output=True)
                 if test.returncode:
@@ -335,6 +397,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.error(400, "Choose a CSV file.")
                     if len(body["text"].encode()) > MAX_CSV:
                         return self.error(413, "Choose a CSV file no larger than 512 KB.")
+                    hub.forget_files()          # one upload at a time, so nothing is left behind
                     save(hub.changes / name, body["text"])
                 return self.reply(200, dict(files=hub.files()))
             if action == "runs" and body.get("job") == "bulk" and body.get("files") is True:
@@ -348,6 +411,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(400, HELP)
             digest = hashlib.sha256(key.encode()).hexdigest()
             fields = {k: v for k, v in body.items() if k != "confirm" and (action != "clear" or k != "dry_run")}
+            if body.get("job") == "retire" and action in ("plan", "start"):
+                fields.pop("word", None)
             binding = ("clear" if action == "clear" else "start", hub.owner(), digest,
                        json.dumps(fields, sort_keys=True))
             check = ""
@@ -355,13 +420,14 @@ class Handler(BaseHTTPRequestHandler):
                 token = body.get("confirm")
                 if not (held and isinstance(token, str) and token.isascii() and secrets.compare_digest(token, held[0])
                         and binding == held[1] and time.monotonic() < held[2]):
-                    return self.error(409, "Preview the clear again." if action == "clear" else "Plan it again first.")
+                    return self.error(409, "Check again what will be undone." if action == "clear" else "The plan is no longer fresh. See the plan again.")
                 check = held[3]
                 if check:
                     args.append("--check=" + check)
-            self.stream(args, binding if preview else None, (key, check), digest)
+            if self.stream(args, binding if preview else None, (key, check), digest) and write:
+                hub.forget_files()
         except ValueError as e:
-            self.error(400, str(e))
+            self.error(400, str(e), getattr(e, "name", ""))
         except OSError:
             self.error(500, "Could not use the app's data folder.")
         finally:
@@ -395,7 +461,7 @@ class Handler(BaseHTTPRequestHandler):
                         dropped = True
                     elif item.get("done") is True:
                         last = item
-                        if args[1] == "plan" and args[0] != "demo":
+                        if args[1] in ("plan", "retire-plan") and args[0] != "demo" or args[0] == "end" and preview:
                             check = field(json.loads(line), "check", r"[0-9a-f]{16}") if item.get("ok") else ""
                     else:
                         self.send_line(item)
@@ -412,6 +478,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             hub.process = None
         self.send_line(last)
+        return last["ok"]
 
 
 def serve(address=("0.0.0.0", 8080), data=Path("/data"), key=Path("/run/secrets/portal-key")):
