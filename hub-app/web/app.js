@@ -168,7 +168,7 @@ async function lines(path, body = {}) {
                 if (row.text) row.text = human(row.text)
                 if (row.done) last = row
                 else if (row.state !== 'start') rows.push(row)
-                if (row.text && row.step) progress.textContent = row.text
+                if (row.text && row.step && row.state !== 'fail') progress.textContent = row.text
             }
             if (done) break
         }
