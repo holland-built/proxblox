@@ -29,7 +29,8 @@ def space_named(name):
         raise Stop("Use an IP space name without quotes, backslashes or control characters.")
     spaces = every("IP spaces", DDI + "ipam/ip_space", _filter='name=="%s"' % name)
     if len(spaces) != 1:
-        raise Stop("Expected one IP space named %s. Found %d." % (name, len(spaces)))
+        raise Stop("There is no IP space named %s." % name if not spaces else
+                   "%d IP spaces are named %s, so none was picked." % (len(spaces), name))
     return spaces[0]
 
 
@@ -123,7 +124,10 @@ def compare(api, c):
     expected = {"Site": site, "Region": region}
     if c.space.endswith("-" + site):
         expected["Owner"] = c.space[:-(len(site) + 1)]
-    findings = []
+    findings, mine = [], api.recorded()     # what a job here made is told apart from what someone else added
+
+    def extra(what, row):
+        findings.append(("Added here: %s." if row.get("id") in mine else "Extra %s.") % what)
 
     def check_tags(label, row):
         for key, want in expected.items():
@@ -136,7 +140,9 @@ def compare(api, c):
     matched = False
     for kind, net, row in live:
         if kind != "address_block" or net != block or matched:
-            findings.append("Extra %s %s." % (kind.replace("_", " "), net))
+            extra("%s %s" % (kind.replace("_", " "), net), row)
+            if row.get("id") in mine:
+                continue
         else:
             matched = True
             if row.get("name") != site:
@@ -167,7 +173,7 @@ def compare(api, c):
             if not name and kind in ("NS", "SOA") and record.get("source") == ["SYSTEM"]:
                 continue
             if kind != "A" or name not in names:
-                findings.append("Extra %s record %s." % (kind, name or "@"))
+                extra("%s record %s" % (kind, name or "@"), record)
                 continue
             check_tags(name, record)
             want = names.pop(name)

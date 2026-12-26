@@ -299,7 +299,8 @@ def inspect_demo(c):
         name, ip = info["names"][0]
         c.names = [(name, ipaddress.ip_address(ip))]
         result = answers(c)
-        say("prove", "ok" if result == "answered" else "fail", "%s: %s" % (info["server"], result))
+        say("prove", "ok" if result == "answered" else "fail", "%s answered: %s.%s is at %s" % (
+            info["server"], name, c.zone, ip) if result == "answered" else "%s: %s" % (info["server"], result))
     shared.FINAL.update(demo=info, ready=ready, unconfirmed=missing)
     return True, c.run
 

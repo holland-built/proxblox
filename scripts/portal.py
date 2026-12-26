@@ -204,8 +204,9 @@ def held(obj, oid, tag):
 
 
 def strangers(obj, oid, ours, found):
-    """What sits inside this object that the run did not make, read in full. A zone's own records are the apex
-    SOA and NS the Portal made itself (source SYSTEM only): nothing else, whenever it was added."""
+    """What sits inside this object that the run did not make, read in full: its id and a name for each.
+    A zone's own records are the apex SOA and NS the Portal made itself (source SYSTEM only): nothing else,
+    whenever it was added."""
     inside = [r for child, field in INSIDE.get(obj["kind"], [])
               for r in every("what is inside " + obj["text"], DDI + child, _filter='%s=="%s"' % (field, oid))]
     if obj["kind"] == "ipam/subnet":
@@ -237,9 +238,11 @@ def strangers(obj, oid, ours, found):
             if r.get("start") and r.get("end"):
                 return "DHCP range %s-%s" % (r["start"], r["end"])
             return r.get("address") or r["id"]
-        return " ".join(filter(None, [r.get("type"), r.get("absolute_name_spec") or r.get("fqdn")
-                                   or "%s/%s" % (r.get("address"), r.get("cidr"))])).rstrip(".")
-    return [label(r) for r in inside if r.get("id") not in ours and not own(r)]
+        name = r.get("absolute_name_spec") or r.get("fqdn")
+        if not name and r.get("type"):
+            name = ".".join(filter(None, [r.get("name_in_zone"), found.get("fqdn")]))
+        return " ".join(filter(None, [r.get("type"), name or "%s/%s" % (r.get("address"), r.get("cidr"))])).rstrip(".")
+    return {r["id"]: label(r) for r in inside if r.get("id") not in ours and not own(r)}
 
 
 def forget(c, run, tag):
@@ -271,7 +274,7 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
         raise Stop("This %s was built on a different account than this API key is on. Nothing was removed." % noun)
     if getattr(c, "forget", None):
         return forget(c, run, tag)
-    ours = {o["id"] for o in run["made"]}
+    ours = {o["id"] for o in run["made"]} | getattr(c, "extra", set())     # extra: what goes in the same clean-up
     if not run["made"]:
         say("run", "skip", "Nothing left to remove.")
     elif not c.dry_run:
@@ -298,8 +301,9 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
             found = held(obj, oid, tag) if oid else None
             inside = strangers(obj, oid, ours, found) if found else []
             if inside:
-                raise Stop("%s holds something this %s did not make: %s. It was left alone." % (
-                    text, noun, ", ".join(inside)))
+                names = list(inside.values())
+                raise Stop("%s holds something this %s did not make: %s%s. It was left alone." % (
+                    text, noun, ", ".join(names[:5]), " and %d more" % (len(names) - 5) if len(names) > 5 else ""))
         except Stop as e:
             why = str(e)
         if c.dry_run and not why:
