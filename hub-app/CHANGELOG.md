@@ -1,3 +1,7 @@
+# 1.3.1
+
+- A deleted zone can be restored from the Portal's recycle bin for up to 30 days. The app now says so, and says where.
+
 # 1.3.0
 
 - A simpler page: Demos, Make changes and Undo.

@@ -10,7 +10,7 @@ ROOT = APP.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import portal, site_retag
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
          "/style.css": ("web/style.css", "text/css"), "/icon.svg": ("icon.svg", "image/svg+xml"),
          "/inter.woff2": ("web/inter.woff2", "font/woff2")}

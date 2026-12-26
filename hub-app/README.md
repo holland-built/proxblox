@@ -17,8 +17,52 @@ Prepare a customer demo in the Infoblox Portal, get a script for the call, chang
 
 - **Save a domain list** only saves the list. A security policy must use it for it to take effect, and Proxblox never changes a policy.
 - **Change a tag on many blocks** also changes blocks Proxblox did not make. Undo puts the old values back, except where somebody changed them since.
-- After a zone copy, **Old zone** disables or deletes the original. You type the word to confirm. **A deleted zone cannot be brought back.** A copy stays when its old zone is off or deleted.
+- After a zone copy, **Old zone** disables or deletes the original. You type the word to confirm. **Undo** turns a disabled zone on again. A deleted zone is restored in the Portal instead ([how](#get-a-deleted-zone-back)). A copy stays when its old zone is off or deleted.
 - If something was made but the Portal never confirmed it, try Undo again later. Use **It was never made** only after checking the Portal. It drops the entry from the list and cannot remove something that appears later.
+
+## Get a deleted zone back
+
+1. Sign in to the Infoblox Portal and open **System > Recycle Bin**.
+2. Find the zone by its name, select it and choose **Restore**, then **Confirm**.
+3. Look at the zone's names before you rely on it.
+
+The Portal keeps deleted items for up to 30 days. Anybody with the right access can empty the bin sooner, so it is not a backup.
+
+After a restore, **Undo this demo** still removes both zones. For a copy made outside a demo, Proxblox keeps the copy even though the old zone is back. Remove that copy in the Portal if you no longer want it.
+
+## A real call, start to finish
+
+This was done on the real Portal with version 1.3.0 on December 26, 2026, with a made-up customer. In the pictures the engineer's initials and the account name are replaced.
+
+| Step | What happened |
+|---|---|
+| Build the demo | 8 things made in about 12 seconds |
+| Add the name `loans` | Became step 6 of the script |
+| **Ask it now** | The lab server gave the right address for `loans` |
+| Copy the zone | 6 names copied |
+| Delete the old zone | In the Portal's recycle bin seconds later |
+| Restore it | Back in 3 seconds, with all 6 names |
+| **Undo this demo** | 16 things removed, nothing left |
+
+The lab server answers for the name added during the call:
+
+![The demo script. Step 6 shows the lab server's answer for the new name.](guide/live-answer.png)
+
+Deleting the old zone asks you to type the word. This picture is from version 1.3.1 with practice data, because the text changed after this test:
+
+![The delete question. It says the zone can be restored in the Portal for up to 30 days.](guide/delete-old-zone.png)
+
+After the restore, the demo was ready to show again and the lab server answered as before:
+
+![The demo page says Ready to show.](guide/after-restore.png)
+
+One button cleaned up everything, the restored zone included:
+
+![Nothing of yours is left for acme-bank. Undid 16 things.](guide/nothing-left.png)
+
+The restore was sent through the Portal's API, not clicked in the Portal. It was tried with one small zone whose names were all added by hand. Names that devices register by themselves were not tried.
+
+If **Ask it now** gets no answer from a server that is running, another Docker network on your laptop may be using the same addresses as your lab. That happened during this test, and it worked again once that network was gone.
 
 ## Practice without an account
 
@@ -43,7 +87,7 @@ Send the same fields to `/api/plan` and `/api/start`. Include any ticket in both
 | `retire` | Use a completed zone copy's `run` and choose `action` of `disable` or `delete`. At start, add `word` matching the action exactly in lowercase. |
 | `retag` | Give the IP `space`, target `tag` and new `value`. Select address blocks by `under` (CIDR), by `where_tag` and `where_value` together, or by both filters. Tags starting with `niosx_` and the `change_ref` tag are protected. |
 
-In practice, copy `practice.lab.example.com` to `copy.example.com` first. Retiring affects the original zone. **Delete removes its records and cannot be undone.** To undo a disable or tag change, preview `/api/clear` with the job and its new run ID, then repeat with `dry_run` set to `false` and the preview's `confirm`.
+In practice, copy `practice.lab.example.com` to `copy.example.com` first. Retiring affects the original zone. **Delete removes its records, and Undo cannot bring them back.** With a real account the Portal's recycle bin can. To undo a disable or tag change, preview `/api/clear` with the job and its new run ID, then repeat with `dry_run` set to `false` and the preview's `confirm`.
 
 ## Connections and storage
 

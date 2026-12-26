@@ -227,7 +227,7 @@ async function mixed({page, see, press, go, fill, heading, agree, idle, open}) {
     await go(/^Old zone…/)
     await page.locator('select[name=action]').selectOption('delete')
     await press('See the plan')
-    await see(/This cannot be undone/)
+    await see(/restore it in the Portal, under System > Recycle Bin, for up to 30 days/)
     const act = page.getByRole('button', {name: 'Delete it'})
     for (const word of ['disable', 'Delete']) {
         await page.getByLabel('Type delete to go ahead').fill(word)
@@ -235,8 +235,8 @@ async function mixed({page, see, press, go, fill, heading, agree, idle, open}) {
     }
     await page.getByLabel('Type delete to go ahead').fill('delete')
     await press('Delete it')
-    await see(/was deleted\. The copy is now the only one/)
-    await see(/the old one is gone/)
+    await see(/was deleted\. To get it back, open System > Recycle Bin/)
+    await see(/we deleted the old one/)
     assert.equal(await page.getByRole('link', {name: /^Old zone…/}).count(), 0)
     await see('Not ready to show.')
     await press('Undo this demo')

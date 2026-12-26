@@ -28,7 +28,7 @@ def plan(ws, run, action="disable", why=None, count=3):
         assert rc and why in out and "check" not in last, out
     else:
         if action == "delete":
-            assert "%d records" % count in out and "cannot be undone" in out.lower(), steps
+            assert "%d records" % count in out and "Recycle Bin" in out, steps
         return last["check"]
 
 

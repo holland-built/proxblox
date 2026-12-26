@@ -660,7 +660,7 @@ function told(row) {
     if (row.job === 'bulk') return ['Many at once', text.replace(/such as (A|AAAA|CNAME|PTR|TXT|MX) /, 'such as '), n > 1 ? 'These ' + n + ' went in together, in one step.' : 'This went in just now.']
     if (row.job === 'lists') return ['A domain list', text, 'This list is saved. It starts working when we add it to a security policy.']
     if (row.job === 'zone') {
-        if (text.endsWith(', which was deleted')) return ['A copy of a zone', text, 'This is the new zone. It has everything the old one had, and the old one is gone.']
+        if (text.endsWith(', which was deleted')) return ['A copy of a zone', text, 'This is the new zone. It has everything the old one had, so we deleted the old one.']
         const off = made.some(item => item.job === 'retire' && item.what === 'Disable ' + row.what.replace('copy of ', '') + ' in view default')
         return ['A copy of a zone', text, 'This is a copy of your zone' + (n > 1 ? ', ' + count(n - 1, 'record') : '') + '. ' + (off ? 'The old one is off.' : 'The original is untouched.')]
     }
@@ -710,12 +710,12 @@ function oldZone(run) {
     const name = copy.what.replace('copy of ', '')
     screen('The old zone')
     main.append(element('p', name + ' was copied to ' + copy.text.split(',')[0] + '. What should happen to ' + name + '?'))
-    main.append(makeForm('old/' + run, [{name: 'action', label: 'Old zone', options: [['disable', 'Disable it. You can turn it on again.'], ['delete', 'Delete it. This cannot be undone.']]}],
+    main.append(makeForm('old/' + run, [{name: 'action', label: 'Old zone', options: [['disable', 'Disable it. You can turn it on again.'], ['delete', 'Delete it. The Portal keeps it for up to 30 days.']]}],
         'See the plan', ({action}) => review({job: 'retire', run, action, ...(copy.call ? {call: copy.call} : {})}, {
             title: action === 'delete' ? 'Delete the old zone?' : 'Disable the old zone?', action: action === 'delete' ? 'Delete it' : 'Disable it', word: action,
             done: async () => {
                 await load()
-                await go(copy.call ? 'demo/' + copy.call : 'undo', element('p', action === 'delete' ? name + ' was deleted. The copy is now the only one.' : name + ' is off.', 'ok'))
+                await go(copy.call ? 'demo/' + copy.call : 'undo', element('p', action === 'delete' ? name + ' was deleted. To get it back, open System > Recycle Bin in the Portal within 30 days.' : name + ' is off.', 'ok'))
             }
         })))
 }

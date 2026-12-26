@@ -1,4 +1,5 @@
-"""Retire the original of a verified zone copy. Only disabling can be undone."""
+"""Retire the original of a verified zone copy. Undo turns a disabled zone on again.
+A deleted one can be restored from the Portal's recycle bin."""
 import json
 import os
 import re
@@ -37,7 +38,7 @@ def protect(copy):
 
 def check_original(copy):
     if copy.get("deleted"):
-        raise Stop("The old zone was deleted. Keep the only copy.")
+        raise Stop("The old zone was deleted, so Proxblox keeps this copy. If you restored the old zone, remove the copy in the Portal.")
     if copy.get("source_undone"):       # it was part of a demo that has been undone
         return
     if original(copy).get("disabled"):
@@ -107,7 +108,7 @@ def retire(m, c):
     delete = c.action == "delete"
     label = c.action.capitalize() + " " + copy["source"]
     if c.cmd == "retire-plan":
-        say("retire", "ok", label + (" and its %d records. This cannot be undone here." % len(raw)
+        say("retire", "ok", label + (" and its %d records. Undo cannot bring it back, but you can restore it in the Portal, under System > Recycle Bin, for up to 30 days." % len(raw)
                                       if delete else ". Undo turns it back on."))
         for note in notes[:5] + (["%d more records point to the old zone." % (len(notes) - 5)] if len(notes) > 5 else []):
             say("note", "skip", note)
@@ -134,7 +135,7 @@ def retire(m, c):
             copy["deleted"] = run["run"]
             save(copy)
             run["status"] = "cleared"  # no undo to offer
-            say("retire", "ok", "Deleted " + copy["source"] + ". Keep the remaining copy.")
+            say("retire", "ok", "Deleted " + copy["source"] + ". To get it back, open System > Recycle Bin in the Portal within 30 days.")
         else:
             switch(src, True)
             say("retire", "ok", "Old zone disabled. Turn it on with ./niosx zone clear --run " + run["run"])
@@ -148,7 +149,7 @@ def retire(m, c):
 
 def clear(c, run):
     if run["run"] != c.run or run["action"] != "disable" or c.forget:
-        raise Stop("Only a disable run can be undone. Deletion cannot be undone here.")
+        raise Stop("Undo cannot bring back a deleted zone. Restore it in the Portal, under System > Recycle Bin.")
     if not run["made"]:
         return True, c.run
     copy = load(run["copy"], "zone")
