@@ -6,7 +6,8 @@ const nav = find('nav')
 const progress = find('[role=status]')
 const problem = find('#problem')
 const kept = new Map() // What was typed on each page, so Back never loses it.
-let serverPicked, state, made = [], call = sessionStorage.call || '', working, again, focusAfter, said, quietNotes = localStorage.quietNotes === '1'
+// call: the open demo. null until one is chosen, '' when the person chose none.
+let serverPicked, unreadable, state, made = [], call = sessionStorage.getItem('call'), working, again, focusAfter, said, quietNotes = localStorage.quietNotes === '1'
 
 // ---- small parts ----
 function element(tag, text = '', className = '') {
@@ -32,6 +33,7 @@ function link(label, path, style = 'quiet', detail = '') {
 }
 
 const group = (className, ...nodes) => element('div', nodes, className)
+const where = () => state.practice ? 'practice data' : 'Portal'
 const count = (n, one, many = one + 's') => n + ' ' + (n === 1 ? one : many)
 const clock = date => date.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})
 const slug = text => text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
@@ -139,7 +141,7 @@ async function request(path, body) {
     })
     if (!response.ok) {
         const result = await response.json().catch(() => ({}))
-        throw Object.assign(Error(result.error || 'Could not finish. Try again.'), {field: result.field})
+        throw Object.assign(Error(result.error || 'Could not finish. Try again.'), {field: result.field, refused: true})
     }
     return response
 }
@@ -235,8 +237,9 @@ async function load() {
     if (!state.owner) return
     const {rows, text} = await lines('history')
     made = rows
+    unreadable = text
     if (text) problem.textContent = text
-    if (!demosMade().some(row => row.run === call)) choose(demosMade()[0]?.run)
+    if (call !== '' && !demosMade().some(row => row.run === call)) call = demosMade()[0]?.run ?? null
     for (const [id, field] of [['zones', 'zone'], ['spaces', 'space']]) {
         const names = made.map(row => row.job === 'zone' && field === 'zone' ? row.what && row.text.split(',')[0] : row[field])
         find('#' + id).replaceChildren(...[...new Set(names.filter(Boolean))].map(name => new Option('', name)))
@@ -247,7 +250,7 @@ const demosMade = () => made.filter(row => row.job === 'demo')
 const open = () => made.find(row => row.run === call)
 const during = run => made.filter(row => row.call === run).reverse()
 
-function choose(run = '') {
+function choose(run) {
     call = sessionStorage.call = run
 }
 
@@ -262,7 +265,7 @@ function go(path, message) {
 async function demos() {
     if (!demosMade().length) return newDemo()
     if (state.key !== 'ok') return all()
-    await show(call)
+    await show(call || demosMade()[0].run)
 }
 
 function all() {
@@ -280,11 +283,11 @@ const undoDemo = (row, style = '') => button('Undo this demo', () => review({job
 }), style, style && row.what)
 
 async function ended(row, rows) {
-    const stays = rows.filter(item => item.step === 'left').map(item => item.text)
+    const stays = rows.filter(item => item.step === 'left' || /left alone: /.test(item.text)).map(item => item.text)
     await load()
     screen(stays.length ? row.what + ' is undone, except for this' : 'Nothing of yours is left for ' + row.what)
     const total = rows.find(item => item.step === 'end')
-    main.append(element('p', (total ? total.text + ' ' : '') + 'The Portal was checked at ' + clock(new Date()) + '.', 'ok'))
+    main.append(element('p', (total ? total.text + ' ' : '') + 'The ' + where() + ' was checked at ' + clock(new Date()) + '.', 'ok'))
     if (stays.length) main.append(items(stays))
     if (made.length) main.append(element('p', ['Still there from other work: ' + count(made.length, 'job') + '. ', link('See Undo', 'undo')]))
     main.append(group('actions', link('New demo', 'new', 'link')))
@@ -323,11 +326,11 @@ const JOBS = {
         {...ZONE}, {name: 'text', label: 'Paste them here', area: 8, hint: ' ', optional: true},
         {name: 'upload', label: 'Or pick a CSV file', file: '.csv', optional: true, hint: 'Its first line must be kind,where,name,type,value. Up to 500 lines.'}],
         ready: manyFields, prepare: manyRows},
-    list: {label: 'Save a domain list', job: 'lists', action: 'Save list', focus: 'name', fields: () => [
+    list: {label: 'Save a block or allow list', job: 'lists', action: 'Save list', focus: 'name', fields: () => [
         {name: 'action', label: 'Use it to', options: [['block', 'Block'], ['allow', 'Allow']]},
         {name: 'name', label: 'List name', hint: 'Your initials go in front: ' + state.owner + '-gambling.'},
         {name: 'domains', label: 'Domains, one per line', area: 6}],
-        note: 'This saves a list. It blocks nothing by itself: a security policy has to use it, and Proxblox never changes a policy.'},
+        note: 'This saves a list. It blocks nothing by itself: to block for real, add it to a security policy in the Portal. Proxblox never changes a policy.'},
     copy: {label: 'Copy a zone', job: 'zone', action: 'Copy zone', verb: 'copied', focus: 'to_zone', fields: () => [
         {...ZONE, name: 'zone', label: 'Zone to copy'}, {name: 'to_zone', label: 'Name of the copy', hint: 'Such as copy.example.com.'},
         {name: 'view', label: 'DNS view', value: 'default', optional: true, more: true}, {name: 'to_view', label: 'DNS view of the copy', hint: 'Empty means the same view.', optional: true, more: true}],
@@ -377,6 +380,11 @@ function makeForm(key, specs, label, submit) {
     more.append(element('summary', 'DNS views'))
     for (const spec of specs) (spec.more ? more : form).append(...control(spec, old[spec.name] ?? spec.value))
     if (more.childElementCount > 1) form.append(more)
+    if (old.upload?.name) { // The browser clears a file field. Put the same file back.
+        const files = new DataTransfer()
+        files.items.add(old.upload)
+        form.elements.upload.files = files.files
+    }
     const send = element('button', label, 'primary')
     form.append(send)
     const values = () => Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, typeof value === 'string' ? value.trim() : value]))
@@ -447,7 +455,10 @@ function manyFields(form, demo) {
         hint.textContent = MANY[kind.value][2]
     }
     kind.onchange()
-    form.elements.upload.onchange = event => { where.required = !event.target.files.length }
+    // A file, or pasted lines in the same shape, already say where each row goes.
+    const need = () => { where.required = !form.elements.upload.files.length && !/^\s*kind,/i.test(text.value) }
+    form.addEventListener('input', need)
+    need()
 }
 
 // The command line takes one CSV shape. Pasted lines are turned into it here.
@@ -569,39 +580,47 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
         }
         throw error
     }
+    if (again) return // Back was pressed while the plan was made.
     const {rows, confirm} = plan
     if (!confirm) throw Error('Nothing was changed. Please check the plan again.')
     history.pushState(null, '', location.hash)
     screen(title)
-    const wanted = rows.filter(row => row.text && row.step !== 'prove' && (clearing ? row.step !== 'left' : row.state === 'ok'))
-    const things = wanted.map(row => tidy(row.text))
-    // A copy counts its records. The new zone itself is not one.
-    const zones = !clearing && fields.job === 'zone' ? wanted.filter(row => row.step === 'zone').length : 0
-    const total = zones ? 'A new zone will be made with ' + count(things.length - zones, 'record') + '.' :
-        count(things.length, 'thing') + ' will be ' + (clearing ? 'removed.' : verb + '.')
-    const notes = rows.filter(row => row.text && (clearing ? row.step === 'left' : row.state === 'skip') && !['prove', 'count', 'confirm'].includes(row.step) || row.step === 'prove' && row.state === 'ok')
+    const wanted = rows.filter(row => row.text && row.step !== 'prove' && (clearing ? /^Would /.test(row.text) : row.state === 'ok'))
+    const things = wanted.filter(row => clearing || fields.job !== 'zone' || row.step !== 'zone').map(row => tidy(row.text))
+    const removed = wanted.filter(row => row.text.startsWith('Would remove ')).length
+    const zones = wanted.length - things.length
+    const total = zones ? 'A new zone will be made with ' + count(things.length, 'record') + '.' :
+        fields.job === 'retag' && !clearing ? count(things.length, 'address block') + ' in ' + fields.space + ' will be changed.' :
+        !clearing ? count(things.length, 'thing') + ' will be ' + verb + '.' :
+            [removed && count(removed, 'thing') + ' will be removed', things.length > removed && count(things.length - removed, 'thing') + ' will be put back as before'].filter(Boolean).join(' and ') + '.'
+    const notes = rows.filter(row => row.text && (clearing ? !wanted.includes(row) : row.state === 'skip') && !['prove', 'count', 'confirm'].includes(row.step) || row.step === 'prove' && row.state === 'ok')
         .map(row => row.text.replace(/^(\w+): (\d+) to copy$/, '$2 $1 records'))
-    if (word) main.append(element('p', things[0], 'big'))
+    if (word) main.append(element('p', things[0], 'big'), ...(notes.length ? [element('h2', 'Good to know'), items(notes)] : []))
     else {
-        main.append(element('p', things.length ? total : 'Nothing needs changing.', 'big'))
+        main.append(element('p', wanted.length ? total : 'Nothing needs changing.', 'big'))
         if (notes.length) main.append(element('h2', 'Good to know'), items(notes))
-        if (notes.length && things.length) main.append(element('h2', clearing ? 'Removed' : verb[0].toUpperCase() + verb.slice(1)))
+        if (notes.length && things.length) main.append(element('h2', clearing ? 'What will be undone' : 'Will be ' + verb))
         if (things.length) main.append(items(things))
     }
     const act = button(action, async () => {
         const typed = word && find('#word').value
+        const at = location.hash
         screen('Working…')
         let result
         try {
             result = await lines(clearing ? 'clear' : 'start', {...fields, confirm, ...(clearing ? {dry_run: false} : {}), ...(word ? {word: typed} : {})})
         } catch (error) {
+            if (error.refused) { // Nothing was sent to the Portal. Show the form again, with what was typed.
+                await visit()
+                throw error
+            }
             await load().catch(() => {})
             screen('This stopped part way')
             main.append(element('p', 'What was done so far is on the Undo page.'), group('actions', link('See Undo', 'undo', 'link')))
             throw error
         }
-        // Back from here should not offer a plan that is already used.
-        history.replaceState(null, '', location.hash)
+        if (location.hash !== at) history.pushState(null, '', at) // Back was pressed, but the job was already done.
+        again = false
         await done(fields, result.rows, result.run)
     }, 'primary')
     if (word) {
@@ -617,7 +636,8 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
 }
 
 const tidy = text => {
-    text = text.replace(/^(Adds|Would remove|Would undo|Would turn on) /, '').replace(' -> ', ' → ')
+    text = text.replace(/^(Adds|Would remove) /, '').replace(/^Would undo (.*): (.*) -> (.*)$/, (_, block, old, now) => 'Put back on ' + block + ': ' + (old === '(absent)' ? 'no value' : old) + ' instead of ' + now)
+        .replace(/^Would /, '').replace(' -> ', ' → ')
     return text[0].toUpperCase() + text.slice(1)
 }
 
@@ -637,37 +657,40 @@ function told(row) {
         return ['A new network', subnet + (range ? ', DHCP ' + range.replace('-', ' to ') : ''), range ? 'This is a new office network, with its DHCP range ready.' : 'This is a new office network.']
     }
     if (row.job === 'network' || row.job === 'one') return ['A new address block', text.replace('Address block ', ''), 'This block is ready for the next site.']
-    if (row.job === 'bulk') return ['Many at once', n > 1 ? count(n, 'item') + ', added together' : text, n > 1 ? 'These ' + n + ' went in together, in one step.' : 'This went in just now.']
-    if (row.job === 'lists') return ['A domain list', text, 'This list is saved. It does nothing until a policy uses it.']
+    if (row.job === 'bulk') return ['Many at once', text.replace(/such as (A|AAAA|CNAME|PTR|TXT|MX) /, 'such as '), n > 1 ? 'These ' + n + ' went in together, in one step.' : 'This went in just now.']
+    if (row.job === 'lists') return ['A domain list', text, 'This list is saved. It starts working when we add it to a security policy.']
     if (row.job === 'zone') {
+        if (text.endsWith(', which was deleted')) return ['A copy of a zone', text, 'This is the new zone. It has everything the old one had, and the old one is gone.']
         const off = made.some(item => item.job === 'retire' && item.what === 'Disable ' + row.what.replace('copy of ', '') + ' in view default')
         return ['A copy of a zone', text, 'This is a copy of your zone' + (n > 1 ? ', ' + count(n - 1, 'record') : '') + '. ' + (off ? 'The old one is off.' : 'The original is untouched.')]
     }
-    if (row.job === 'retire') return ['An old zone, disabled', row.what.replace('Disable ', ''), 'The old zone is off. We can turn it on again at any time.']
+    if (row.job === 'retire') return ['An old zone, disabled', row.what.replace('Disable ', '').replace(' in view default', '') + ' is off', 'The old zone is off. We can turn it on again at any time.']
     return ['Changed tags', text, 'All of these blocks now carry the same tag.']
 }
 
 function summary(row) {
     const [, look] = told(row)
-    const verb = {lists: 'Saved ', zone: 'Copied. New zone: ', retire: 'Disabled ', retag: '', one: 'Added ', network: 'Added ', bulk: 'Added '}[row.job]
-    return row.job === 'bulk' ? 'Added ' + count(row.made, 'item') + '.' : verb + look + '.'
+    const verb = {lists: 'Saved ', zone: 'Copied. New zone: ', retag: '', one: 'Added ', network: 'Added ', bulk: 'Added '}[row.job]
+    return row.job === 'bulk' ? 'Added ' + count(row.made, 'item') + '.' : row.job === 'retire' ? look + '.' : verb + look + '.'
 }
 
 const undoOne = row => button('Undo', () => review({job: row.job, run: row.run}, {
     title: 'Check what will be undone', action: 'Undo', path: 'clear',
-    done: async () => {
+    done: async (fields, rows) => {
+        const stays = rows.filter(item => /left alone: /.test(item.text)).map(item => item.text)
+        const note = group('', element('p', (stays.length ? 'Undone, except for this: ' : 'Undone: ' + told(row)[1] + '.'), 'ok'), ...(stays.length ? [items(stays)] : []))
         await load()
-        await go(row.call && made.some(item => item.run === row.call) && !location.hash.includes('undo') ? 'demo/' + row.call : 'undo', element('p', 'Undone: ' + told(row)[1] + '.', 'ok'))
+        await go(row.call && made.some(item => item.run === row.call) && !location.hash.includes('undo') ? 'demo/' + row.call : 'undo', note)
     }
 }), 'quiet', row.what)
 
-const oldZoneLink = row => row.job === 'zone' && row.state === 'built' && !made.some(item => item.job === 'retire' && item.what.includes(row.what.replace('copy of ', '') + ' in view')) ?
+const oldZoneLink = row => row.job === 'zone' && row.state === 'built' && !row.text.endsWith(', which was deleted') && !made.some(item => item.job === 'retire' && item.what.includes(row.what.replace('copy of ', '') + ' in view')) ?
     [link('Old zone…', 'old-zone/' + row.run, 'quiet', row.what)] : []
 
 function undo() {
     screen('Undo')
     if (!made.length) {
-        main.append(element('p', 'Nothing to undo. Nothing you made here is left.'))
+        if (!unreadable) main.append(element('p', 'Nothing to undo. Nothing you made here is left.'))
         return
     }
     const list = rows => table(['What', 'When', ''], rows.map(row => [told(row)[1] || row.what, when(row), group('actions', ...oldZoneLink(row), undoOne(row))]))
@@ -710,16 +733,17 @@ function portal(demo, kind, title) {
     return node
 }
 
+// ask: true for the first name, or the name and address of one added since.
 async function show(run, ask = false) {
     const row = demosMade().find(item => item.run === run)
     if (!row) return demosMade().length ? all() : newDemo()
     choose(run)
     screen(row.what, undoDemo(row), group('right', link('All my demos', 'all'), link('New demo', 'new')))
-    const result = await lines('check', {run, ask})
+    const result = await lines('check', {run, ask: !!ask, ...(ask.name ? ask : {})})
     const {demo} = result
     const built = row.state === 'built'
     const status = element('p', '', 'state')
-    if (result.ready && built) status.append(element('span', 'Ready to show.', 'ok'), ' ', element('span', 'Everything was found in the Portal at ' + clock(new Date()) + '.', 'soft'))
+    if (result.ready && built) status.append(element('span', 'Ready to show.', 'ok'), ' ', element('span', 'Everything was found in the ' + where() + ' at ' + clock(new Date()) + '.', 'soft'))
     else {
         status.append(element('span', built ? 'Not ready to show.' : row.state === 'clearing' ? 'Undo stopped part way. Undo this demo again to finish.' : 'The build stopped part way. Undo this demo and build it again.', 'bad'))
         for (const item of result.rows) if (item.state === 'fail' && item.step !== 'prove') status.append(' ' + item.text)
@@ -747,6 +771,12 @@ function script(demo, row, ask, answer) {
     }
     toggle.onclick()
     let n = 0
+    function reply(see) {
+        const node = element('p', answer?.text || 'No answer yet. A new name can take 2 minutes to reach the server. After that, check your VPN.', answer?.state === 'ok' ? 'ok' : 'bad')
+        node.tabIndex = -1
+        see.append(node)
+        focusAfter = node
+    }
     function step(title, value, say, ...actions) {
         const see = group('see', value)
         list.append(element('li', [element('span', String(++n), 'number'), element('h3', title), see,
@@ -761,23 +791,24 @@ function script(demo, row, ask, answer) {
     if (demo.server && demo.names.length) {
         const [name] = demo.names[0]
         const live = step('A live answer', 'Where is ' + name + '.' + demo.zone + '?', 'I ask our lab server, and it knows the name.', button('Ask it now', () => show(row.run, true), ''))
-        if (ask) {
-            const reply = element('p', answer?.text || 'No answer yet. A new demo can take 2 minutes to reach the server. After that, check your VPN.', answer?.state === 'ok' ? 'ok' : 'bad')
-            live.append(reply)
-            reply.tabIndex = -1
-            focusAfter = reply
-        }
+        if (ask === true) reply(live)
     }
     const added = during(row.run)
     if (added.length) list.append(element('li', element('span', 'Added since', 'soft'), 'since'))
     for (const item of added) {
         const [title, look, say] = told(item)
-        step(title, look, say, ...oldZoneLink(item), undoOne(item))
+        const inside = look.includes(demo.zone) && item.job === 'one' ? 'zone' : look.includes(' in ' + demo.space) ? 'block' : ''
+        // An address record in the demo's zone can be asked for, as the first name can.
+        const [, name, value] = demo.server && look.match(/^(\S+) → (\d+\.\d+\.\d+\.\d+)$/) || []
+        const host = name?.endsWith('.' + demo.zone) && name.slice(0, -demo.zone.length - 1)
+        const see = step(title, look, say, host ? button('Ask it now', () => show(row.run, {name: host, value}), '', title) : inside && portal(demo, inside, title),
+            ...oldZoneLink(item), undoOne(item))
+        if (host && ask.name === host) reply(see)
     }
-    main.append(group('notes', toggle, ...(state.practice ? [element('span', 'Practice has no Portal. With a real key, each step gets a link to it.', 'soft')] : [])),
+    main.append(group('ask', element('h2', 'If they ask'), link('Add a name', 'change/name', 'link'), link('Add a network', 'change/subnet', 'link'),
+            link('Save a block list', 'change/list', 'link'), link('Add many names', 'change/many', 'link'), link('Copy a zone', 'change/copy', 'link')),
+        group('notes', toggle, ...(state.practice ? [element('span', 'Practice has no Portal. With a real key, each step gets a link to it.', 'soft')] : [])),
         columns, list,
-        group('ask', element('h2', 'If they ask'), link('Add a name', 'change/name', 'link'), link('Add a network', 'change/subnet', 'link'),
-            link('Save a domain list', 'change/list', 'link'), link('Add many names', 'change/many', 'link')),
         group('compare', button('Compare with the template', () => compare(demo), ''), element('span', 'See what changed since it was built. This changes nothing.', 'soft')))
 }
 
@@ -812,6 +843,10 @@ addEventListener('popstate', () => {
     if (working) again = true
     else if (state) work(visit)
 })
+find('.skip').onclick = event => { // Its address would count as a page.
+    event.preventDefault()
+    main.focus()
+}
 nav.onclick = event => { if (nav.inert || event.target.hasAttribute('data-off')) event.preventDefault() }
 work(async () => {
     await start()

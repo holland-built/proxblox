@@ -1,5 +1,5 @@
-// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard]
-// The page on its own practice server: one whole call, then what goes wrong. Without arguments, every combination, 3 at a time.
+// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed]
+// The page on its own practice server: one whole call, what goes wrong, or several demos. Without arguments, all of them, 4 at a time.
 import assert from 'node:assert/strict'
 import {execFile, spawn} from 'node:child_process'
 import {existsSync, mkdtempSync, readdirSync, rmSync} from 'node:fs'
@@ -10,9 +10,9 @@ import {hands, playwright, wholeCall} from './call.mjs'
 const [, self, engine, width, how] = process.argv
 if (!engine) {
     const jobs = ['webkit', 'chromium'].flatMap(engine => [1440, 1280, 390, 320].flatMap(width =>
-        (width === 1440 || width === 390 ? ['mouse', 'keyboard'] : ['mouse']).map(how => [engine, width, how])))
+        ({1440: ['mouse', 'keyboard', 'faults', 'mixed'], 390: ['mouse', 'keyboard', 'faults']}[width] || ['mouse']).map(how => [engine, width, how])))
     let failed = 0
-    await Promise.all([1, 2, 3].map(async () => {
+    await Promise.all([1, 2, 3, 4].map(async () => {
         while (jobs.length) {
             const job = jobs.shift()
             await new Promise(resolve => execFile(process.execPath, [self, ...job.map(String)], (error, out, err) => {
@@ -48,8 +48,13 @@ const page = await browser.newPage({viewport: {width: +width, height: +width > 1
 try {
     const hand = hands(page, how === 'keyboard')
     await page.goto(url)
-    await wholeCall(hand)
-    if (how === 'mouse') await faults(hand)
+    const more = {faults, mixed}[how]
+    if (more) {
+        await hand.fill('Your initials', 'sample')
+        await page.keyboard.press('Tab')
+        await page.locator('option[value="sample-251"]').waitFor({state: 'attached'})
+        await more({...hand, open: async () => { await page.goto('about:blank'); await page.goto(url); await hand.idle() }})
+    } else await wholeCall(hand)
 } catch (error) {
     console.log(await page.locator('body').innerText())
     throw error
@@ -60,7 +65,7 @@ try {
 }
 
 // The real server answers, and one reply is changed on its way to the page.
-async function faults({page, calls, see, check, press, go, fill, heading, agree, idle}) {
+async function faults({page, calls, see, check, press, go, fill, heading, agree, open}) {
     async function wrong(path, change, act) {
         const route = '**/api/' + path
         await page.route(route, async route => {
@@ -71,7 +76,6 @@ async function faults({page, calls, see, check, press, go, fill, heading, agree,
         })
         try { await act() } finally { await page.unroute(route) }
     }
-    const open = async () => { await page.goto('about:blank'); await page.goto(url); await idle() }
     const state = change => ([body]) => [{...body, ...change}]
 
     for (const [key, help] of [['missing', 'Add your key.'], ['rejected', 'The Portal rejected this key.'], ['unreachable', 'Cannot reach the Portal.']])
@@ -133,6 +137,11 @@ async function faults({page, calls, see, check, press, go, fill, heading, agree,
     await go('Add many at once')
     await page.getByLabel('Or pick a CSV file').setInputFiles({name: 'my names.csv', mimeType: 'text/csv',
         buffer: Buffer.from('kind,where,name,type,value\nrecord,example.com,desk,A,192.0.2.12\nreserve,practice,printer,,192.0.2.18\n')})
+    await press('See the plan')
+    await see('2 things will be added.')
+    await press('Cancel')
+    await heading('Add many at once')
+    assert.equal(await page.getByLabel('Or pick a CSV file').evaluate(node => node.files[0].name), 'my names.csv', 'Cancel keeps the file')
     await agree('Add all', '2 things will be added.')
     await see('Added 2 items.')
     await go('Reserve an IP')
@@ -161,4 +170,80 @@ async function faults({page, calls, see, check, press, go, fill, heading, agree,
     await press('Save')
     await heading('Prepare a customer demo')
     await check()
+}
+
+// Two demos and work for neither. Undoing one leaves the rest. Then what Back, a second tab and a deleted zone do.
+async function mixed({page, see, press, go, fill, heading, agree, idle, open}) {
+    for (const name of ['First', 'Second']) {
+        await open()
+        if (name === 'Second') await go('New demo')
+        await fill('Customer or call name', name)
+        await agree('Build demo')
+        await see('Ready to show.')
+    }
+    await go('Make changes')
+    await page.locator('select[name=call]').selectOption({label: 'No demo'})
+    await idle()
+    assert.equal(await page.locator('select[name=call]').inputValue(), '')
+    await fill('Zone', 'example.com')
+    await fill('Name', 'alone')
+    await fill('Points to', '192.0.2.77')
+    await page.locator('.skip').evaluate(node => node.click())
+    await heading('Add a DNS name')
+
+    // A second tab spends the plan. The form comes back as it was, and nothing was sent.
+    await press('See the plan')
+    await see('1 thing will be added.')
+    const other = await browser.newPage()
+    await other.goto(url)
+    await other.locator('main:not([inert]) h1').waitFor()
+    await other.close()
+    await press('Add name')
+    await see('The plan is no longer fresh. See the plan again.')
+    assert.equal(await page.getByLabel('Name', {exact: true}).inputValue(), 'alone')
+    await press('See the plan')
+    await see('1 thing will be added.')
+    await page.goBack()
+    await heading('Add a DNS name')
+    await press('See the plan')
+    await see('1 thing will be added.')
+    await page.getByRole('button', {name: 'Add name'}).evaluate(node => { node.click(); node.click() })
+    await see(/^Added alone\.example\.com/)
+
+    await go('Undo')
+    await see('Not part of a demo')
+    await press('Undo this demo')       // the newest is first
+    await press('Undo this demo')
+    await heading('Nothing of yours is left for second')
+    await see(/Still there from other work: 2 jobs/)
+    await go('Demos')
+    await heading('first')
+    await see('Ready to show.')
+
+    await go('Copy a zone')
+    await fill('Name of the copy', 'copy.example.org')
+    await agree('Copy zone')
+    await heading('A copy of a zone')
+    await go(/^Old zone…/)
+    await page.locator('select[name=action]').selectOption('delete')
+    await press('See the plan')
+    await see(/This cannot be undone/)
+    const act = page.getByRole('button', {name: 'Delete it'})
+    for (const word of ['disable', 'Delete']) {
+        await page.getByLabel('Type delete to go ahead').fill(word)
+        assert(await act.isDisabled())
+    }
+    await page.getByLabel('Type delete to go ahead').fill('delete')
+    await press('Delete it')
+    await see(/was deleted\. The copy is now the only one/)
+    await see(/the old one is gone/)
+    assert.equal(await page.getByRole('link', {name: /^Old zone…/}).count(), 0)
+    await see('Not ready to show.')
+    await press('Undo this demo')
+    await press('Undo this demo')
+    await heading('Nothing of yours is left for first')
+    await go('Undo')
+    await press(/^Undo: A record alone/)
+    await press('Undo')
+    await see('Nothing to undo. Nothing you made here is left.')
 }

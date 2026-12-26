@@ -290,6 +290,8 @@ def inspect_demo(c):
             found = shared.held(obj, obj["id"], "niosx_demo")
             if not found or not matches(info, i, obj, found):
                 raise Stop(("Changed: " if found else "Missing: ") + obj["text"])
+            if found.get("disabled"):
+                raise Stop("Turned off: " + obj["text"])
             say(obj["step"], "ok", obj["text"], obj["id"])
         except Stop as e:
             ready = False
@@ -297,6 +299,8 @@ def inspect_demo(c):
     if c.ask and info["ip"] and info["names"]:
         c.ip, c.zone = str(ipaddress.ip_address(info["ip"])), info["zone"]
         name, ip = info["names"][0]
+        if c.name:      # a name added since
+            name, ip = c.name, c.value
         c.names = [(name, ipaddress.ip_address(ip))]
         result = answers(c)
         say("prove", "ok" if result == "answered" else "fail", "%s answered: %s.%s is at %s" % (
@@ -337,6 +341,8 @@ def parse():
     s = sub.add_parser("check", help="read a demo back from the Portal")
     s.add_argument("--run", required=True, type=run_id)
     s.add_argument("--ask", action="store_true", help="also ask the server once")
+    s.add_argument("--name", type=matching(r"[A-Za-z0-9_.-]{1,200}", "use a name in the demo's zone"), help="ask for this name, with --value")
+    s.add_argument("--value", type=ipaddress.IPv4Address, help="the address it should have")
     s = sub.add_parser("clear", help="remove what one run made, newest first")
     s.add_argument("--run", required=True, type=run_id)
     s.add_argument("--dry-run", action="store_true", help="show what would go, remove nothing")

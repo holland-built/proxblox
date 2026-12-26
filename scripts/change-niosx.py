@@ -589,8 +589,8 @@ def bulk_apply(c):
     return ok, run["run"]
 
 
-def recorded():
-    return site_end.recorded()
+def recorded(owner):
+    return site_end.recorded(owner)
 
 
 def runs(c):
@@ -699,6 +699,7 @@ def parse():
     last.set_defaults(cmd="end")
     last.add_argument("--run", required=True, type=run_id, help="the demo's run id")
     last.add_argument("--dry-run", action="store_true", help="show what would go, undo nothing")
+    last.add_argument("--check", help="the check the dry run gave: stop if anything changed since")
     last.add_argument("--ticket", type=ticket, help="ticket number, saved in the run records")
     last.add_argument("--json", action="store_true", help="one JSON object per line")
     for job in (zone, bulk, single, *additions.values()):

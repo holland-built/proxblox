@@ -29,7 +29,7 @@ def protect(copy):
     for filename in os.listdir(RUNS):
         if filename.startswith("retire-") and filename.endswith(".json"):
             other = load(filename[:-5], "zone")
-            if (other["account"] == copy["account"] and other["copy"] != copy["run"]
+            if (other.get("job") == "retire" and other["account"] == copy["account"] and other["copy"] != copy["run"]
                     and other["dest_id"] == copy.get("dest_id")
                     and (other["action"] == "delete" or other["status"] != "cleared")):
                 check_original(load(other["copy"], "zone"))
@@ -68,13 +68,25 @@ def survey(m, c):
             raise Stop("The copy skipped or left alone " + copy["omitted"] + ".")
         if skipped:
             raise Stop("Cannot copy %s %s." % (skipped[0]["type"], m.full(skipped[0]["name"], name)))
+        own = [r for r in raw if r.get("type") == "NS" and not r.get("name_in_zone") and r.get("source") not in (None, ["SYSTEM"])]
+        if own:
+            raise Stop("The old zone has %d name server records of its own that the copy does not have." % len(own))
         if (any(src.get(k) for k in ("dnssec_enabled", "dnssec_signed", "signed", "is_signed"))
                 or str(src.get("dnssec_status")).lower() == "signed"):
             raise Stop("The old zone is signed.")
         for zone in every("child zones", DDI + "dns/auth_zone", _filter='view=="%s"' % src["view"]):
             if zone["fqdn"].lower().rstrip(".").endswith("." + name):
                 raise Stop("The old zone has a child zone: " + zone["fqdn"])
-    return copy, src, raw, m.digest(c.run, c.action, src, dst, a, b)
+    notes = []
+    if skipped:
+        notes.append("Not in the copy: %d records, the first is %s %s." % (
+            len(skipped), skipped[0]["type"], m.full(skipped[0]["name"], name)))
+    for r in b:
+        for key in ("cname", "dname", "exchange", "target"):
+            host = m.norm(key, r["rdata"].get(key) or "")
+            if ("." + host).endswith("." + name) and not ("." + host).endswith("." + copy["name"]):
+                notes.append("%s in the copy still points to %s, in the old zone." % (m.full(r["name"], copy["name"]), host))
+    return copy, src, raw, notes, m.digest(c.run, c.action, src, dst, a, b)
 
 
 def switch(zone, disabled):
@@ -89,12 +101,14 @@ def retire(m, c):
         if c.word != c.action:
             raise Stop("Type %s exactly after --word. Nothing was sent." % c.action)
         m.needs_ticket(c)
-    copy, src, raw, state = survey(m, c)
+    copy, src, raw, notes, state = survey(m, c)
     delete = c.action == "delete"
     label = c.action.capitalize() + " " + copy["source"]
     if c.cmd == "retire-plan":
         say("retire", "ok", label + (" and its %d records. This cannot be undone here." % len(raw)
                                       if delete else ". Undo turns it back on."))
+        for note in notes[:5] + (["%d more records point to the old zone." % (len(notes) - 5)] if len(notes) > 5 else []):
+            say("note", "skip", note)
         check = m.keep_plan("retire", copy["account"], state)
         say("confirm", "skip", "Type %s exactly to confirm within 5 minutes." % c.action)
         if not JSON_OUT:
@@ -139,15 +153,15 @@ def clear(c, run):
     if run["account"] != account() or copy["account"] != run["account"] or copy["source_id"] != run["made"][0]["id"]:
         raise Stop("Could not verify this zone and account.")
     zone = original(copy)
-    if zone.get("disabled") is not True:
-        raise Stop("The old zone is no longer disabled. It was left alone.")
+    off = zone.get("disabled") is True      # on again already: a lost reply, or somebody turned it on in the Portal
     if c.dry_run:
-        say("retire", "skip", "Would turn on " + copy["source"])
+        say("retire", "skip", ("Would turn on " if off else "Already on: ") + copy["source"])
     else:
         run.update(status="clearing", clear_ticket=c.ticket or "")
         save(run)
-        switch(zone, False)
+        if off:
+            switch(zone, False)
         run.update(status="cleared", made=[])
         save(run)
-        say("retire", "ok", "Turned on " + copy["source"])
+        say("retire", "ok", ("Turned on " if off else "Already on: ") + copy["source"])
     return True, c.run

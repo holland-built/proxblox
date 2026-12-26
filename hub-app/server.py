@@ -10,7 +10,7 @@ ROOT = APP.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import portal, site_retag
 
-VERSION = "1.2.2"
+VERSION = "1.3.0"
 FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
          "/style.css": ("web/style.css", "text/css"), "/icon.svg": ("icon.svg", "image/svg+xml"),
          "/inter.woff2": ("web/inter.woff2", "font/woff2")}
@@ -87,6 +87,7 @@ HINTS = dict(name="Use letters, digits, dots or hyphens, without spaces.", owner
              where="Give the full name, such as example.com or the IP space.", space="Give the name of an IP space.",
              address="Give the first address and size, such as 192.0.2.0/24.", value="Check this value.",
              range="Give the first and last address, such as 192.0.2.10-192.0.2.40.",
+             under="Use the first address and size, such as 192.0.2.0/24.",
              domains="Give domains like example.com, one per line.", ticket="Use letters, digits, hyphens or underscores.")
 
 
@@ -142,6 +143,10 @@ def command(action, body, files):
                 args.append("--word=" + choice)
         elif job == "retag":
             options = {k: body.get(k) for k in ("space", "tag", "value", "where_tag", "where_value", "under")}
+            if not (options["under"] or options["where_tag"] or options["where_value"]):
+                raise Wrong("Fill in “Only blocks inside”, or a tag and its value.", "under")
+            if bool(options["where_tag"]) != bool(options["where_value"]):
+                raise Wrong("Fill in both the tag and its value.", "where_value" if options["where_tag"] else "where_tag")
             site_retag.validate(**options)
             args.extend("--" + k.replace("_", "-") + "=" + v for k, v in options.items() if v)
         elif job == "network":
@@ -205,6 +210,9 @@ def command(action, body, files):
         args = ["demo", "check", "--run=" + field(body, "run", RUN)]
         if body.get("ask"):
             args.append("--ask")
+            name = field(body, "name", r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*", True)
+            if name:
+                args += ["--name=" + name, "--value=" + field(body, "value", r"[0-9]{1,3}(\.[0-9]{1,3}){3}")]
     if write and ticket:
         args.append("--ticket=" + ticket)
     return args + ["--json"], preview, write
@@ -453,7 +461,7 @@ class Handler(BaseHTTPRequestHandler):
                         dropped = True
                     elif item.get("done") is True:
                         last = item
-                        if args[1] in ("plan", "retire-plan") and args[0] != "demo":
+                        if args[1] in ("plan", "retire-plan") and args[0] != "demo" or args[0] == "end" and preview:
                             check = field(json.loads(line), "check", r"[0-9a-f]{16}") if item.get("ok") else ""
                     else:
                         self.send_line(item)

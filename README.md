@@ -22,6 +22,7 @@ pick. It takes 5 to 10 minutes and you never log in to a console.
 | `./niosx demo build --name <call> --region <region> [--vmid N]` | Build the demo: a site, an address block and DNS names. `--vmid` names a server you built, to prove the names answer |
 | `./niosx demo clear --run <run-id> --dry-run` | Show what clearing that demo would remove |
 | `./niosx demo status` | List the demos you have not cleared |
+| `./niosx end --run <run-id> --dry-run` | Show what undoing a demo and every job that belongs to it would remove |
 | `./niosx zone plan --zone <name> --to-zone <name> [--to-view V]` | List what copying a DNS zone would add, in the same account. It adds nothing |
 | `./niosx zone copy ... --check <sum>` | Copy the records the plan listed. It only adds |
 | `./niosx zone retire-plan --run <copy-id> --action disable` | Check whether the old zone can be turned off or use `delete` to check permanent removal |
@@ -148,7 +149,7 @@ ssh jsmith@pve1 sudo -n whoami
 | `scripts/` | The scripts `niosx` calls |
 | `terraform/` | Starts services on registered hosts ([details](terraform/README.md)) |
 | `tests/` | Stubbed test suite ([details](tests/README.md)) |
-| `hub-app/` | The same demo, zone, bulk, one and runs commands as a page, packaged for Holland Hub ([details](hub-app/README.md)) |
+| `hub-app/` | The same demo and change commands as a page, packaged for Holland Hub ([details](hub-app/README.md)) |
 
 ## More detail
 

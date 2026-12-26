@@ -1,19 +1,26 @@
 """End a call: undo every job that belongs to a demo, newest first, then the demo, and check that it is gone."""
 import argparse
+import hashlib
+import json
 import os
 
-from portal import DDI, RUNS, Stop, account, clear, held, load, rows, say, strangers
+from portal import DDI, FINAL, RUNS, Stop, account, clear, held, load, rows, say, strangers
+
+
+MAKES = ("one", "bulk", "network", "zone")      # the others only change what is there
 
 
 def describe(run):
     """What one run did, in a few words for a list."""
     job, texts = run.get("job"), [o["text"] for o in run["made"]]
     if job == "bulk" and len(texts) > 1:
-        return "%d items from %s" % (len(texts), run["name"])
+        return "%d items, such as %s" % (len(texts), texts[0])
     if job == "zone":
-        return "%s, a copy of %s" % (run["name"], run["source"].split(" in view ")[0])
+        return "%s, a copy of %s%s" % (run["name"], run["source"].split(" in view ")[0],
+                                       ", which was deleted" if run.get("deleted") else "")
     if job == "retag":
-        return "Tag %s set to %s on %d address block%s" % (run["tag"], run["value"], len(texts), "" if len(texts) == 1 else "s")
+        return "Tag %s set to %s on %d address block%s in %s" % (
+            run["tag"], run["value"], len(texts), "" if len(texts) == 1 else "s", run["name"])
     return ", ".join(texts[:2]) if job else run["name"]
 
 
@@ -26,17 +33,28 @@ def records():
                 raise Stop("A run record cannot be read, so nothing was undone: " + name)
 
 
-def recorded():
-    """The ids of everything made here and not undone yet."""
-    return set().union(*(ids(r) for r in records() if r["status"] != "cleared")) if os.path.isdir(RUNS) else set()
+def recorded(owner):
+    """The ids of everything made here in this account and not undone yet."""
+    return set().union(*(ids(r) for r in records() if r["status"] != "cleared" and r["account"] == owner
+                         and r.get("job", "one") in MAKES)) if os.path.isdir(RUNS) else set()
 
 
 def ids(run):
     return {o["id"] for o in run["made"] if o["id"]}
 
 
+def contents(run):
+    """The ids of what lies directly inside the things this run made."""
+    inside = set()
+    for obj in run["made"]:
+        if obj["id"] and run.get("job", "one") in MAKES:
+            here = held(obj, obj["id"], "niosx_change" if run.get("job") else "niosx_demo")
+            inside |= set(strangers(obj, obj["id"], (), here)) if here else set()
+    return inside
+
+
 def belongs(demo):
-    """The demo's jobs that are not undone yet, newest first, whatever was made inside it included.
+    """The demo's jobs that are not undone yet, newest first, and jobs without a demo that lie wholly inside it.
     A copy that is now the only one, or whose original is still off, stays: so does the step that turned it off."""
     everything = list(records())
     waiting = {r["run"]: r for r in everything if r["status"] != "cleared" and r["account"] == demo["account"]
@@ -47,27 +65,24 @@ def belongs(demo):
             found[run["run"]] = run
             look.append(run)
     while look:
-        run = look.pop()
-        tag = "niosx_change" if run.get("job") else "niosx_demo"
-        for obj in run["made"]:
-            if run.get("job") in ("lists", "retag", "retire") or not obj["id"]:
-                continue
-            here = held(obj, obj["id"], tag)
-            inside = strangers(obj, obj["id"], ids(run), here) if here else {}
-            for other in waiting.values():
-                if other["run"] not in found and other.get("job") not in ("lists", "retag", "retire") and ids(other) & set(inside):
-                    found[other["run"]] = other
-                    look.append(other)
+        inside = contents(look.pop())
+        for other in waiting.values():
+            # A job with rows elsewhere too, or for another demo, is not this demo's to undo: its rows stop the clean-up.
+            if (other["run"] not in found and not other.get("demo") and other.get("job") in MAKES
+                    and ids(other) & inside and ids(other) <= inside | contents(other)):
+                found[other["run"]] = other
+                look.append(other)
     for retired in everything:
-        copy = found.get(retired.get("copy"))
-        if (retired.get("job") != "retire" or not copy or copy["source_id"] in ids(demo)
-                or retired["action"] == "disable" and retired["status"] == "cleared"):
+        off = retired.get("action") == "disable"
+        if (retired.get("job") != "retire" or retired["account"] != demo["account"] or off and retired["status"] == "cleared"
+                or ids(retired) <= ids(demo)):
             continue
-        off = retired["action"] == "disable"
-        stay[copy["run"]] = "%s stays: %s" % (copy["name"], "the old zone is still off. Undo that first, then undo the copy."
-                                              if off else "the old zone was deleted, so this is the only copy.")
-        if off:
-            stay[retired["run"]] = "The old zone stays off: " + retired["name"]
+        for copy in found.values():         # more than one copy can share the zone it went to
+            if copy.get("job") == "zone" and copy.get("dest_id") == retired["dest_id"]:
+                stay[copy["run"]] = "%s stays: %s" % (copy["name"], "the old zone is still off. Undo that first, then undo the copy."
+                                                      if off else "the old zone was deleted, so this is the only copy.")
+                if off and retired["run"] in found:
+                    stay[retired["run"]] = "The old zone stays off: " + retired["name"]
     return sorted((r for r in found.values() if r["run"] not in stay), key=lambda r: r["created"], reverse=True), stay
 
 
@@ -78,7 +93,13 @@ def end(m, c):
     if account() != demo["account"]:
         raise Stop("This demo was built on a different account than this API key is on. Nothing was undone.")
     jobs, stay = belongs(demo)
-    extra = set().union(*(ids(r) for r in jobs))
+    look = [[r["run"], sorted(o["id"] or o["mark"] for o in r["made"])] for r in [*jobs, demo]]
+    check = hashlib.sha256(json.dumps([look, sorted(stay)]).encode()).hexdigest()[:16]
+    if c.check and c.check != check:
+        raise Stop("Something changed since you looked, so nothing was undone. Check again what will be undone.")
+    if c.dry_run:
+        FINAL["check"] = check
+    extra = set().union(*(ids(r) for r in jobs if r["job"] in MAKES))
     total = sum(len(r["made"]) for r in [*jobs, demo])
     for run in jobs:
         # A zone switched off after its copy is undone by the zone job.

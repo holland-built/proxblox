@@ -109,7 +109,7 @@ def apply(m, c):
     run = m.new_run(c.job, name, "", acct, c.ticket or "", created_list=not oid, action=c.action,
                     nonce=secrets.token_hex(12))
     mark = marker(run)
-    entry = dict(id=oid, text="%s (%d domains)" % (name, len(add)), added=add,
+    entry = dict(id=oid, text="%s (%d domain%s)" % (name, len(add), "" if len(add) == 1 else "s"), added=add,
                  description=description or mark, confirmed=False)
     run["made"].append(entry)
     m.save(run)

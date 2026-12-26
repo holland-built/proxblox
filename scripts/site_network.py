@@ -87,10 +87,12 @@ def network_survey(api, c):
                     not net.network_address < start <= end < net.broadcast_address):
                 raise ValueError
         except ValueError:
-            raise Stop("Give the first and last usable addresses in an IPv4 subnet, such as 192.0.2.10-192.0.2.40.")
+            raise Stop("The DHCP range must be a first and last address inside %s." % net if c.kind == "subnet" and net.version == 4 else
+                       "Only an IPv4 subnet can have a DHCP range.")
         check_range(space, start, end)
         items.append(("DHCP range " + c.range, "ipam/range", dict(space=space["id"], start=str(start), end=str(end))))
-    return dict(account=account, items=items, state=api.digest(c.space, items, parents))
+    notes = [] if parents or kind == "ipam/address_block" else ["%s is not inside any address block in %s." % (net, c.space)]
+    return dict(account=account, items=items, notes=notes, state=api.digest(c.space, items, parents))
 
 
 def compare(api, c):
@@ -124,7 +126,7 @@ def compare(api, c):
     expected = {"Site": site, "Region": region}
     if c.space.endswith("-" + site):
         expected["Owner"] = c.space[:-(len(site) + 1)]
-    findings, mine = [], api.recorded()     # what a job here made is told apart from what someone else added
+    findings, mine = [], api.recorded(api.account())     # what a job here made is told apart from what someone else added
 
     def extra(what, row):
         findings.append(("Added here: %s." if row.get("id") in mine else "Extra %s.") % what)

@@ -206,4 +206,33 @@ def _(ws):
     same(sent(ws, "DELETE"), [other], "shared destination")
 
 
+@test("the plan says what the copy lacks and what still points to the old zone")
+def _(ws):
+    run = copied(ws, {"dns/record/key": dict(A, type="DNSKEY"),
+                      "dns/record/c": dict(A, name_in_zone="shop", type="CNAME", rdata=dict(cname="www.old.example."))})
+    out = niosx(ws, "zone", "retire-plan", "--run", run, "--action", "disable", "--json")[1]
+    assert "Not in the copy: 1 records, the first is DNSKEY" in out, out
+    assert "shop.new.example in the copy still points to www.old.example" in out, out
+
+
+@test("name servers a person gave the old zone rule out delete")
+def _(ws):
+    run = copied(ws)
+    portal(ws, add={"dns/record/ns": dict(zone=OLD, type="NS", name_in_zone="", source=["STATIC"])})
+    plan(ws, run, "delete", "name server")
+
+
+@test("undo can be repeated after a lost reply, and a demo named retire is in nobody's way")
+def _(ws):
+    run = copied(ws)
+    undo = retire(ws, run, "disable", plan(ws, run), "--word", "disable")
+    same(niosx(ws, "zone", "clear", "--run", undo, STUB_PORTAL_FAIL="lost PATCH /api/ddi/v1/" + OLD)[0], 1, "lost")
+    niosx(ws, "zone", "clear", "--run", undo)
+    same(portal(ws)[OLD]["disabled"], False, "on")
+    rc, out = niosx(ws, "demo", "build", "--name", "retire", "--region", "Europe", "--no-prove")
+    same(rc, 0, out)
+    rc, out = niosx(ws, "zone", "clear", "--run", run)
+    same(rc, 0, out)
+
+
 sys.exit(report())
