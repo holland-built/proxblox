@@ -25,7 +25,7 @@ VERB = {"demo": "build", "bulk": "apply", "zone": "copy", "one": "apply",
 SPACE = r'[^"\\\x00-\x1f]{1,253}'
 REGION = "Americas|Europe|Asia Pacific"
 HELP = "Add your Infoblox Portal API key: save just the key in a plain text file named .proxblox-key in your home folder, then open Holland Hub again."
-UNEXPECTED = "Proxblox stopped unexpectedly. Check past runs before trying again."
+UNEXPECTED = "Proxblox stopped unexpectedly. Look at Undo before you try again."
 SECRET = re.compile(r"\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
 FIELDS = dict.fromkeys("step state text id run name region server ip job when what call space zone block".split(), str)
 FIELDS.update(done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
@@ -180,7 +180,7 @@ def command(action, body, files):
     elif action == "clear":
         dry = body.get("dry_run", True)
         if type(dry) is not bool:
-            raise ValueError("Preview the clear first.")
+            raise ValueError("Check what will be undone first.")
         preview, write = dry, not dry
         pattern = job + "-" + RUN if job in ("retire", "retag") else RUN
         args = [cli, *([] if job == "end" else ["clear"]), "--run=" + field(body, "run", pattern)]
@@ -412,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
                 token = body.get("confirm")
                 if not (held and isinstance(token, str) and token.isascii() and secrets.compare_digest(token, held[0])
                         and binding == held[1] and time.monotonic() < held[2]):
-                    return self.error(409, "Preview the clear again." if action == "clear" else "Plan it again first.")
+                    return self.error(409, "Check again what will be undone." if action == "clear" else "The plan is no longer fresh. See the plan again.")
                 check = held[3]
                 if check:
                     args.append("--check=" + check)

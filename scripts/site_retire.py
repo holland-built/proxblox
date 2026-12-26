@@ -39,7 +39,7 @@ def check_original(copy):
     if copy.get("deleted"):
         raise Stop("The old zone was deleted. Keep the only copy.")
     if original(copy).get("disabled"):
-        raise Stop("Turn the old zone back on before clearing this copy.")
+        raise Stop("Turn the old zone back on before you undo this copy.")
 
 
 def survey(m, c):
@@ -94,7 +94,7 @@ def retire(m, c):
     label = c.action.capitalize() + " " + copy["source"]
     if c.cmd == "retire-plan":
         say("retire", "ok", label + (" and its %d records. This cannot be undone here." % len(raw)
-                                      if delete else ". Clear this change to turn it back on."))
+                                      if delete else ". Undo turns it back on."))
         check = m.keep_plan("retire", copy["account"], state)
         say("confirm", "skip", "Type %s exactly to confirm within 5 minutes." % c.action)
         if not JSON_OUT:

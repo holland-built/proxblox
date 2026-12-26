@@ -163,6 +163,7 @@ async function lines(path, body = {}) {
                 if (!part.trim()) continue
                 const row = JSON.parse(part)
                 if (last) throw Error()
+                if (row.text) row.text = human(row.text)
                 if (row.done) last = row
                 else if (row.state !== 'start') rows.push(row)
                 if (row.text && row.step) progress.textContent = row.text
@@ -179,6 +180,11 @@ async function lines(path, body = {}) {
     }
     return {...last, rows}
 }
+
+// The command line names its own commands. Here there are buttons.
+const human = text => text.replace(/ Run clear again later\. Only if.*$/s, ' Try Undo again later.')
+    .replace(/run clear again\.$/, 'undo it again.').replace(/ Run clear without --forget\./, ' Undo it again.')
+    .replace(/[^.]*\.\/niosx.*$/s, '').trim()
 
 // A single addition is one row to the command line. The person never saw a row.
 function plain(faults) {
@@ -567,12 +573,17 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
     if (!confirm) throw Error('Nothing was changed. Please check the plan again.')
     history.pushState(null, '', location.hash)
     screen(title)
-    const things = rows.filter(row => row.text && (clearing ? row.step !== 'left' : row.state === 'ok')).map(row => tidy(row.text))
-    const notes = rows.filter(row => row.text && (clearing ? row.step === 'left' : row.state === 'skip') && !(row.step === 'prove' || row.step === 'count' || row.step === 'confirm'))
-        .map(row => row.text)
+    const wanted = rows.filter(row => row.text && row.step !== 'prove' && (clearing ? row.step !== 'left' : row.state === 'ok'))
+    const things = wanted.map(row => tidy(row.text))
+    // A copy counts its records. The new zone itself is not one.
+    const zones = !clearing && fields.job === 'zone' ? wanted.filter(row => row.step === 'zone').length : 0
+    const total = zones ? 'A new zone will be made with ' + count(things.length - zones, 'record') + '.' :
+        count(things.length, 'thing') + ' will be ' + (clearing ? 'removed.' : verb + '.')
+    const notes = rows.filter(row => row.text && (clearing ? row.step === 'left' : row.state === 'skip') && !['prove', 'count', 'confirm'].includes(row.step) || row.step === 'prove' && row.state === 'ok')
+        .map(row => row.text.replace(/^(\w+): (\d+) to copy$/, '$2 $1 records'))
     if (word) main.append(element('p', things[0], 'big'))
     else {
-        main.append(element('p', things.length ? count(things.length, 'thing') + ' will be ' + (clearing ? 'removed.' : verb + '.') : 'Nothing needs changing.', 'big'))
+        main.append(element('p', things.length ? total : 'Nothing needs changing.', 'big'))
         if (notes.length) main.append(element('h2', 'Good to know'), items(notes))
         if (notes.length && things.length) main.append(element('h2', clearing ? 'Removed' : verb[0].toUpperCase() + verb.slice(1)))
         if (things.length) main.append(items(things))
@@ -710,7 +721,7 @@ async function show(run, ask = false) {
     const status = element('p', '', 'state')
     if (result.ready && built) status.append(element('span', 'Ready to show.', 'ok'), ' ', element('span', 'Everything was found in the Portal at ' + clock(new Date()) + '.', 'soft'))
     else {
-        status.append(element('span', built ? 'Not ready to show.' : 'The build stopped part way. Undo this demo and build it again.', 'bad'))
+        status.append(element('span', built ? 'Not ready to show.' : row.state === 'clearing' ? 'Undo stopped part way. Undo this demo again to finish.' : 'The build stopped part way. Undo this demo and build it again.', 'bad'))
         for (const item of result.rows) if (item.state === 'fail' && item.step !== 'prove') status.append(' ' + item.text)
     }
     status.append(' ', button('Check again', visit))

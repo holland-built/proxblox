@@ -92,10 +92,10 @@ def _(ws):
     same(sorted(r["name"] for r in runs(ws) if r["status"] != "cleared"), ["A record loans." + zone, "other"], "still there")
 
 
-def retire(ws, copy, action):
+def retire(ws, copy, action, call=None):
     args = ("--run", copy, "--action", action)
     check = go(ws, "zone", "retire-plan", *args)[1]["check"]
-    go(ws, "zone", "retire", *args, "--check", check, "--word", action)
+    go(ws, "zone", "retire", *args, "--check", check, "--word", action, *(["--demo", call] if call else []))
 
 
 def kept_copy(action, why):
@@ -118,9 +118,22 @@ kept_copy("delete", "only copy")
 def _(ws):
     run, demo = build(ws)
     copy = do(ws, "zone", "--zone", demo["zone"], "--to-zone", "copy.example.net", verb="copy", call=run)
-    retire(ws, copy, "disable")
+    retire(ws, copy, "disable", call=run)
+    go(ws, "end", "--run", run, "--dry-run")
     go(ws, "end", "--run", run)
     same(left(ws), [], "nothing left")
+    same({r["status"] for r in runs(ws)}, {"cleared"}, "records")
+
+
+@test("a tag changed for a demo gets its old value back")
+def _(ws):
+    run, demo = build(ws)
+    block = {"space": "ipam/ip_space/900", "address": "192.0.2.0", "cidr": 24, "name": "other", "tags": {"Site": "Boston"}}
+    portal(ws, add={"ipam/ip_space/900": {"name": "practice"}, "ipam/address_block/900": block})
+    do(ws, "retag", "--space", "practice", "--tag", "Site", "--value", "Austin", "--under", "192.0.2.0/24", call=run)
+    same(portal(ws)["ipam/address_block/900"]["tags"]["Site"], "Austin", "changed")
+    go(ws, "end", "--run", run)
+    same(portal(ws)["ipam/address_block/900"]["tags"]["Site"], "Boston", "put back")
 
 
 @test("a stop part way can be finished by running it again")

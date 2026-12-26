@@ -111,7 +111,7 @@ def make(run, step, kind, text, body, ticket):
         raise Stop(text + (" is already there, so it was left alone." if code == 409 else
                            " was refused by the Portal (%d%s)." % (code, ": " + str(why)[:200] if why else "")))
     if code not in (200, 201) or not oid:
-        raise Stop("%s got no clear answer from the Portal (%s). Clear will look for it." % (text, code or "none"))
+        raise Stop("%s got no clear answer from the Portal (%s). Undo will look for it." % (text, code or "none"))
     entry["id"] = oid
     save(run)
     return oid

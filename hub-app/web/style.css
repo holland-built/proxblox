@@ -24,6 +24,7 @@ nav a[aria-current] { color: var(--ink); font-weight: 600 }
 header nav a[aria-current] { box-shadow: inset 0 -3px var(--green) }
 header nav a[data-off] { color: #9a9da6; cursor: default }
 nav a:focus-visible { outline-offset: -3px }
+#account:empty { display: none }
 #who { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 20px; margin-left: auto }
 main { padding: 32px 36px 40px }
 body > div:not(:empty) { margin: 20px 36px 0 }
@@ -113,7 +114,8 @@ td .actions { justify-content: end }
     .walk li > * { grid-column: 2 }
     .walk li > .number { grid-column: 1 }
     .walk li > :last-child { justify-self: start }
-    .act { justify-content: start }
+    .act { justify-content: start; margin-block: 0 }
+    .act:empty { display: none }
     .no-notes .say { display: none }
     thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden }
     tr { display: block; border-top: 1px solid var(--line); padding: 12px 0 }

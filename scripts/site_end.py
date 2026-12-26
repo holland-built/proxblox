@@ -13,7 +13,7 @@ def describe(run):
     if job == "zone":
         return "%s, a copy of %s" % (run["name"], run["source"].split(" in view ")[0])
     if job == "retag":
-        return "Tag %s set to %s on %d address blocks" % (run["tag"], run["value"], len(texts))
+        return "Tag %s set to %s on %d address block%s" % (run["tag"], run["value"], len(texts), "" if len(texts) == 1 else "s")
     return ", ".join(texts[:2]) if job else run["name"]
 
 
@@ -81,7 +81,8 @@ def end(m, c):
     extra = set().union(*(ids(r) for r in jobs))
     total = sum(len(r["made"]) for r in [*jobs, demo])
     for run in jobs:
-        args = argparse.Namespace(job=run["job"], run=run["run"], dry_run=c.dry_run, forget=None, ticket=c.ticket,
+        # A zone switched off after its copy is undone by the zone job.
+        args = argparse.Namespace(job="zone" if run["job"] == "retire" else run["job"], run=run["run"], dry_run=c.dry_run, forget=None, ticket=c.ticket,
                                   extra=extra)
         own_zone = run["job"] == "zone" and run.get("source_id") in ids(demo)     # the original goes too
         if not (clear(args, "zone", m.TAG, m.NOUN["zone"], c.ticket or "") if own_zone else m.clear(args))[0]:
