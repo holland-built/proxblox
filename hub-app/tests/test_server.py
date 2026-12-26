@@ -155,6 +155,69 @@ class Practice(unittest.TestCase):
     setUp = Server.setUp
     request = Server.request
 
+    def planned(self, fields):
+        plan = self.request("plan", fields)
+        self.assertTrue(plan["ok"], self.lines)
+        self.assertNotIn("check", plan)
+        return dict(fields, confirm=plan["confirm"])
+
+    def apply(self, fields, **extra):
+        start = dict(self.planned(fields), **extra)
+        result = self.request("start", start)
+        self.assertTrue(result["ok"], self.lines)
+        self.request("start", start, 409)
+        return dict(job=fields["job"], run=result["run"])
+
+    def undo(self, fields):
+        preview = self.request("clear", fields)
+        self.assertTrue(preview["ok"], self.lines)
+        undo = dict(fields, dry_run=False, confirm=preview["confirm"])
+        self.assertTrue(self.request("clear", undo)["ok"], self.lines)
+
+    def objects(self):
+        return json.loads((self.root / "practice" / "portal.json").read_text())
+
+    def test_retire(self):
+        self.request("owner", dict(owner="alex"))
+        copy = self.apply(dict(job="zone", zone="practice.lab.example.com", to_zone="copy.example.com"))
+        fields = dict(job="retire", run=copy["run"], action="disable", ticket="T-123")
+        for wrong in ({}, dict(word="Disable"), dict(word="delete"), dict(word="disable ")):
+            start = dict(self.planned(fields), **wrong)
+            with patch.object(server.subprocess, "Popen") as spawn:
+                self.request("start", start, 400)
+                spawn.assert_not_called()
+        for change in (dict(action="delete", word="delete"), dict(ticket="T-456", word="disable")):
+            self.request("start", dict(self.planned(fields), **change), 409)
+        disabled = self.apply(fields, word="disable")
+        self.assertTrue(self.objects()["dns/auth_zone/practice"]["disabled"])
+        self.assertTrue(self.request("runs", disabled)["ok"], self.lines)
+        self.assertEqual([r["run"] for r in self.lines[:-1]], [disabled["run"]])
+        self.undo(disabled)
+        self.assertFalse(self.objects()["dns/auth_zone/practice"]["disabled"])
+        self.apply(dict(fields, action="delete"), word="delete")
+        objects = self.objects()
+        self.assertNotIn("dns/auth_zone/practice", objects)
+        self.assertNotIn("dns/record/practice", objects)
+        self.assertIn("dns/record/web", objects)
+        self.assertTrue(any(r.get("fqdn") == "copy.example.com" for r in objects.values()))
+
+    def test_retag(self):
+        self.request("owner", dict(owner="alex"))
+        fields = dict(job="retag", space="practice", tag="Team", value="west", under="192.0.2.0/24")
+        for bad in (dict(under=""), dict(under="bad"), dict(where_tag="Team"), dict(where_value="east"),
+                    dict(tag="niosx_change"), dict(tag="change_ref")):
+            self.request("plan", dict(fields, **bad), 400)
+        self.request("start", dict(self.planned(fields), value="east"), 409)
+        first = self.apply(fields)
+        second = self.apply(dict(fields, where_tag="Team", where_value="west", value="east"))
+        self.assertNotIn("tags", self.objects()["ipam/subnet/example"])
+        block = "ipam/address_block/practice"
+        self.assertEqual(self.objects()[block]["tags"]["Team"], "east")
+        self.undo(second)
+        self.assertEqual(self.objects()[block]["tags"]["Team"], "west")
+        self.undo(first)
+        self.assertNotIn("Team", self.objects()[block].get("tags", {}))
+
     def test_network_undo_respects_later_additions(self):
         self.request("owner", dict(owner="alex"))
         def add(fields):

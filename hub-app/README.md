@@ -34,6 +34,17 @@ You can add up to 500 rows in a file of up to 512 KB. Uploading the same file na
 
 Try creating subnet `203.0.113.0/24` in the `practice` IP space. Compare `practice` with the Americas template to see the extra subnet. Try adding `www.example.com` to a block list named `web`. Both jobs appear in **Undo**.
 
+## Hub server jobs
+
+Send the same fields to `/api/plan` and `/api/start`. Include any ticket in both requests. Add the single-use `confirm` from the plan to the start request within five minutes.
+
+| Job | Fields |
+|---|---|
+| `retire` | Use a completed zone copy's `run` and choose `action` of `disable` or `delete`. At start, add `word` matching the action exactly in lowercase. |
+| `retag` | Give the IP `space`, target `tag` and new `value`. Select address blocks by `under` (CIDR), by `where_tag` and `where_value` together, or by both filters. Tags starting with `niosx_` and the `change_ref` tag are protected. |
+
+In practice, copy `practice.lab.example.com` to `copy.example.com` first. Retiring affects the original zone. **Delete removes its records and cannot be undone.** To undo a disable or tag change, preview `/api/clear` with the job and its new run ID, then repeat with `dry_run` set to `false` and the preview's `confirm`.
+
 ## Connections and storage
 
 Live mode calls `csp.infoblox.com` over HTTPS on port 443. Asking for a DNS answer sends one UDP query to the selected server's Portal IP on port 53. That address varies by account. Practice needs no network access.

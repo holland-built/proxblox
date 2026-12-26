@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 APP = Path(__file__).resolve().parent
 ROOT = APP.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-import portal
+import portal, site_retag
 
 VERSION = "1.2.2"
 FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
@@ -20,7 +20,8 @@ CSV = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,60}\.csv"
 ZONE = r"(?=.{1,253}$)[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?"
 VIEW = r"[A-Za-z0-9_.-]{1,64}"
 RUN = r"[a-z0-9-]{1,80}"
-VERB = {"demo": "build", "bulk": "apply", "zone": "copy", "one": "apply", "network": "apply", "lists": "apply"}
+VERB = {"demo": "build", "bulk": "apply", "zone": "copy", "one": "apply",
+        "network": "apply", "lists": "apply", "retag": "apply", "retire": "retire"}
 SPACE = r'[^"\\\x00-\x1f]{1,253}'
 REGION = "Americas|Europe|Asia Pacific"
 HELP = "Add your Infoblox Portal API key: save just the key in a plain text file named .proxblox-key in your home folder, then open Holland Hub again."
@@ -92,13 +93,14 @@ def command(action, body, files):
     job = body.get("job", "demo")
     if not isinstance(job, str) or job not in VERB:
         raise ValueError("Choose a job from the menu.")
+    cli = "zone" if job == "retire" else job
     ticket = field(body, "ticket", r"[A-Za-z0-9_-]{1,64}", True)
     if ticket and job == "demo":
         raise ValueError("A demo does not take a ticket number.")
     args, preview, write = [], False, False
     if action in ("plan", "start"):
         preview, write = action == "plan", action == "start"
-        args = [job, "plan" if preview else VERB[job]]
+        args = [cli, "plan" if preview else VERB[job]]
         if job == "demo":
             name = field(body, "name", r"[a-z0-9][a-z0-9-]{0,28}[a-z0-9]")
             region = field(body, "region", REGION)
@@ -114,6 +116,19 @@ def command(action, body, files):
                 value = field(body, k, VIEW if k.endswith("view") else ZONE, k.endswith("view"))
                 if value:
                     args.append("--" + k.replace("_", "-") + "=" + value)
+        elif job == "retire":
+            choice = field(body, "action", "disable|delete")
+            args += ["--run=" + field(body, "run", "zone-" + RUN), "--action=" + choice]
+            if preview:
+                args[1] = "retire-plan"
+            else:
+                if body.get("word") != choice:
+                    raise ValueError("Type %s exactly to confirm." % choice)
+                args.append("--word=" + choice)
+        elif job == "retag":
+            options = {k: body.get(k) for k in ("space", "tag", "value", "where_tag", "where_value", "under")}
+            site_retag.validate(**options)
+            args.extend("--" + k.replace("_", "-") + "=" + v for k, v in options.items() if v)
         elif job == "network":
             args += ["--kind=" + field(body, "kind", "block|subnet"),
                      "--space=" + field(body, "space", SPACE),
@@ -149,14 +164,19 @@ def command(action, body, files):
         if type(dry) is not bool:
             raise ValueError("Preview the clear first.")
         preview, write = dry, not dry
-        args = [job, "clear", "--run=" + field(body, "run", RUN)]
+        pattern = job + "-" + RUN if job in ("retire", "retag") else RUN
+        args = [cli, "clear", "--run=" + field(body, "run", pattern)]
         forget = field(body, "forget", r"[a-z0-9-]{1,100}", True)
+        if forget and job in ("retire", "retag"):
+            raise ValueError("This job cannot forget an item.")
         if forget:
             args.append("--forget=" + forget)
         if dry:
             args.append("--dry-run")
     elif action == "runs":
-        args = [job, "status"]
+        args = [cli, "status"]
+        if job in ("retire", "retag") and "run" in body:
+            args.append("--run=" + field(body, "run", job + "-" + RUN))
     elif action == "history":
         args = ["runs"]
     elif action == "servers":
@@ -348,6 +368,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(400, HELP)
             digest = hashlib.sha256(key.encode()).hexdigest()
             fields = {k: v for k, v in body.items() if k != "confirm" and (action != "clear" or k != "dry_run")}
+            if body.get("job") == "retire" and action in ("plan", "start"):
+                fields.pop("word", None)
             binding = ("clear" if action == "clear" else "start", hub.owner(), digest,
                        json.dumps(fields, sort_keys=True))
             check = ""
@@ -395,7 +417,7 @@ class Handler(BaseHTTPRequestHandler):
                         dropped = True
                     elif item.get("done") is True:
                         last = item
-                        if args[1] == "plan" and args[0] != "demo":
+                        if args[1] in ("plan", "retire-plan") and args[0] != "demo":
                             check = field(json.loads(line), "check", r"[0-9a-f]{16}") if item.get("ok") else ""
                     else:
                         self.send_line(item)

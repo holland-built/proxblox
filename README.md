@@ -24,6 +24,9 @@ pick. It takes 5 to 10 minutes and you never log in to a console.
 | `./niosx demo status` | List the demos you have not cleared |
 | `./niosx zone plan --zone <name> --to-zone <name> [--to-view V]` | List what copying a DNS zone would add, in the same account. It adds nothing |
 | `./niosx zone copy ... --check <sum>` | Copy the records the plan listed. It only adds |
+| `./niosx zone retire-plan --run <copy-id> --action disable` | Check whether the old zone can be turned off or use `delete` to check permanent removal |
+| `./niosx zone retire --run <copy-id> --action disable --check <sum> --word disable` | Turn off the original after checking both zones again |
+| `./niosx retag plan --space lab --tag Team --value west --under 192.0.2.0/24` | Show old and new values on matching address blocks |
 | `./niosx zone clear --run <run-id> --dry-run` | Show what clearing that copy would remove |
 | `./niosx bulk plan --file <name>.csv` | Check every row of `changes/<name>.csv` and list what it adds. It adds nothing |
 | `./niosx bulk apply --file <name>.csv --check <sum>` | Add the rows the plan listed |
@@ -190,10 +193,23 @@ A, AAAA, CNAME, PTR, NS, DNAME, TXT, MX, SRV and CAA keep their data, TTL,
 on/off state, comment and your own tags. The SOA, the zone's own name
 servers and zone settings are not copied. A record already there is left
 as it is, and one with different data is left alone and named. The
-original zone is only read.
+original zone stays on until you take a separate step.
+
+After a finished copy, run `./niosx zone retire-plan --run <copy-id> --action disable`.
+Within five minutes repeat with `retire` in place of `retire-plan`, add
+`--check <sum> --word` and type the action exactly. Both zones must still
+match for every record the tool can copy. Older runs without both zone IDs
+cannot retire a zone. Use `./niosx zone clear --run <disable-id>` to turn
+the original back on before clearing the copy.
+
+**Delete cannot be undone here.** To remove the original permanently, choose
+`delete` in both commands and type `delete` after `--word`. The tool refuses
+signed zones, child zones under the original and skipped or conflicting
+records. It saves all original records privately beside the run record
+in `<retire-id>.records`. The remaining copy is protected from clear.
 
 Copy refuses when anything changed since the plan. Set `REQUIRE_TICKET=yes`
-in `config.env` to refuse a copy, apply or clear without `--ticket`. Clear removes
+in `config.env` to refuse a copy, retirement, apply or clear without `--ticket`. Clear removes
 only what that run added, newest first, and stops at anything it did not
 make. It never removes a zone that was there before. A create that got no
 clear answer stops clear until it shows up; only `--forget <mark>` drops it,
@@ -252,8 +268,26 @@ fields with `apply` and the check printed by that plan within five minutes.
 
 `runs` reads local run records only. Each line gives the job, run ID,
 remaining count, time and description. A final line reports success or
-failure. Use the listed job (`demo`, `zone`, `bulk`, `one`, `network` or `lists`) before
-`clear` and check the dry run first. Demos take no ticket.
+failure. Use the listed job before `clear` and check the dry run first.
+For a `retire` run use `zone clear`. Demos take no ticket.
+
+</details>
+
+<details>
+<summary><b>Change one tag on address blocks</b></summary>
+
+```bash
+./niosx retag plan --space lab --tag Team --value west --under 192.0.2.0/24
+./niosx retag apply --space lab --tag Team --value west --under 192.0.2.0/24 --check <sum> --ticket CHG-1
+./niosx retag status
+./niosx retag clear --run <run-id> --ticket CHG-1
+```
+
+Choose up to 500 blocks with `--under CIDR`, `--where-tag Site --where-value lab`
+or both. Apply within five minutes. Blocks already right are skipped.
+Other tags stay as they are, including `niosx_*` and `change_ref`. Clear
+restores the old value or removes a newly added tag only where the same
+block still has the value you set.
 
 </details>
 

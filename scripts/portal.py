@@ -336,7 +336,7 @@ def status(c, job=None, empty="No demos to clear."):
         except Stop:
             r = {"run": run_id, "name": "", "region": "", "status": "", "made": []}
         left, state = len(r["made"]), r["status"]
-        if state == "cleared" or r.get("job") != job:
+        if state == "cleared" or r.get("job") != job and not (job == "zone" and r.get("job") == "retire"):
             continue
         if state == "built":
             text = "Built, %d to clear" % left
