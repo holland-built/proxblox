@@ -185,6 +185,7 @@ class Hosts(unittest.TestCase):
     def test_settings(self):
         self.assertFalse(self.request("/api/hosts")["setup"]["ready"])
         self.assertEqual(self.request("/api/host-list")["hosts"], [])
+        self.assertEqual(self.request("/api/hosts")["usual"], [4, 39, 209, 1, 470], "the first real build")
         self.assertIn("settings first", self.request("host-build", dict(services=["dns"]), 400)["error"])
         for change, name in ((dict(proxmox="a b"), "proxmox"), (dict(proxmox="-oProxyCommand=x"), "proxmox"), (dict(user="root;id"), "user"),
                              (dict(pool="$(id)"), "pool"), (dict(bridge="vmbr0\nIMG=x"), "bridge"), (dict(bridge=None), "bridge")):

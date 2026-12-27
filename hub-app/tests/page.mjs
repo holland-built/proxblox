@@ -341,4 +341,9 @@ async function hostFaults({page, idle, fill, see, check, press, go, heading, ope
         await heading('A new host waits for its turn')
         await check()
     })
+    await answer('hosts', body => ({...body, usual: [4, 39, 209, 1, 470], jobs: [{...job, state: 'running', text: '', times: [[body.now - 900, body.now - 890], [body.now - 890, body.now - 800], [body.now - 800, body.now - 560], [body.now - 560, body.now - 559], [body.now - 559, 0]]}]}), async () => {
+        await see('A new server updates itself first. You can close this page.')
+        await see('9 min so far')
+        await check()
+    })
 }

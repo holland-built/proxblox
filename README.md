@@ -8,7 +8,7 @@
 
 One command builds a NIOS-X On-Prem VM on Proxmox. The VM registers itself with
 the Infoblox Portal, gets renamed to `<you>-<vmid>`, and starts the services you
-pick. It takes 5 to 10 minutes and you never log in to a console.
+pick. It takes 10 to 15 minutes and you never log in to a console.
 
 ## Commands
 

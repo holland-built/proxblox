@@ -225,6 +225,7 @@ export async function wholeHost(hand, {picture} = {}) {
     await row('sample-254').waitFor(slow)
     await idle()
     assert.equal(await page.locator('header nav a').first().innerText(), 'Hosts')
+    await see(/ready to use in 10 to 15 minutes\.$/)
     assert.deepEqual(await page.getByRole('checkbox').evaluateAll(nodes => nodes.map(node => node.value + node.checked)),
         ['dnstrue', 'dhcptrue', ...['ntp', 'anycast', 'dgw', 'cdc', 'msad', 'dfp', 'orpheus', 'authn', 'discovery'].map(id => id + 'false')])
     assert.equal(await page.getByLabel('Name', {exact: true}).inputValue(), 'sample-255')
@@ -327,9 +328,11 @@ export async function wholeMove({page, idle, see, check, press, go, fill, headin
     assert.equal(await page.locator('.jobs a').first().innerText(), 'Move DHCP')
     assert.equal(await picked(to), 'sample-254')
     const names = node => node.evaluate(node => [...node.options].slice(1).map(option => option.text))
-    const all = ['old-pair (HA pair)', 'branch-dhcp', 'grid-member', 'old-dhcp-1 (in pair old-pair)', 'old-dhcp-2 (in pair old-pair)', 'sample-253', 'sample-254']
-    assert.deepEqual(await names(from), all)
-    assert.deepEqual(await names(to), ['old-pair (HA pair)', 'branch-dhcp', 'sample-253', 'sample-254'], 'only what can be moved to')
+    const groups = node => node.evaluate(node => Object.fromEntries([...node.querySelectorAll('optgroup')].map(group => [group.label, [...group.children].map(option => option.text)])))
+    const mine = ['sample-253', 'sample-254']
+    assert.deepEqual(await groups(from), {Yours: mine, 'Everyone else’s': ['old-pair (HA pair)', 'branch-dhcp', 'grid-member', 'old-dhcp-1 (in pair old-pair)', 'old-dhcp-2 (in pair old-pair)']})
+    assert.deepEqual(await groups(to), {Yours: mine, 'Everyone else’s': ['old-pair (HA pair)', 'branch-dhcp']}, 'only what can be moved to')
+    assert.deepEqual((await names(from)).slice(0, 2), mine, 'yours come first')
     await press('See the plan')
     await see('Pick the server or pair to move away from.')
     await idle()
@@ -362,6 +365,7 @@ export async function wholeMove({page, idle, see, check, press, go, fill, headin
     await only('')
     await press('See the plan')
     await see('2 networks and 2 DHCP ranges will move from old-pair to sample-254.')
+    await see('old-pair does not start with your initials. Check that it is yours to change.')
     await see(/^Leases do not move\. A device keeps its address until it renews\./)
     await heading('What stays, and why')
     await see(/^Network 198\.51\.100\.128\/26 \(austin\) stays on old-pair/)
@@ -408,6 +412,7 @@ export async function wholeMove({page, idle, see, check, press, go, fill, headin
     await to.selectOption({label: 'branch-dhcp'})
     await press('See the plan')
     await see('DHCP range 198.51.100.140-198.51.100.160 is already on branch-dhcp.')
+    await see('old-pair and branch-dhcp do not start with your initials. Check that they are yours to change.')
     await press('Move 3 networks')
     await see(/ and 3 more moved from old-pair to branch-dhcp\.$/)
     await press(/^Undo: /)
@@ -416,4 +421,25 @@ export async function wholeMove({page, idle, see, check, press, go, fill, headin
     await see(/^Undone: Network/)
     await see('Nothing to undo. Nothing you made here is left.')
     await check()
+    // Whose is whose, also when somebody's initials start with yours, and when nothing is yours.
+    const listed = async (list, act) => {
+        const line = (name, n) => JSON.stringify({step: 'name', state: 'ok', text: name, name, id: 'dhcp/host/' + (n + 1), kind: name.includes('pair') ? 'pair' : 'server', target: true})
+        await page.route('**/api/names', route => route.fulfill({contentType: 'application/x-ndjson', body: [...list.map(line), '{"done":true,"ok":true}'].join('\n') + '\n'}))
+        try {
+            await go('Add a DNS name')
+            await go('Move DHCP')
+            await heading('Move DHCP')
+            await idle()
+            await act()
+            await check()
+        } finally { await page.unroute('**/api/names') }
+    }
+    await go('Make changes')
+    await listed(['samples-1', 'sample-1', 'SAMPLE_pair', 'Sample 3', 'sample', 'the-sample-4'], async () => {
+        for (const node of [from, to]) assert.deepEqual(await groups(node), {Yours: ['sample-1', 'SAMPLE_pair (HA pair)', 'Sample 3'], 'Everyone else’s': ['samples-1', 'sample', 'the-sample-4']})
+    })
+    await listed(['samples-1', 'another-pair'], async () => {
+        for (const node of [from, to]) assert.deepEqual(await groups(node), {'Everyone else’s': ['samples-1', 'another-pair (HA pair)']})
+    })
+    await listed(['sample-1'], async () => assert.deepEqual(await groups(to), {Yours: ['sample-1']}))
 }

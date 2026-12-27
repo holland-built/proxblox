@@ -33,7 +33,7 @@ set -euo pipefail
 usage() {
   cat <<'HELPEOF'
 Build a NIOS-X On-Prem VM on Proxmox, let it self-register to the Infoblox
-Portal, rename it, and start the services you pick. ~5-10 min, no console.
+Portal, rename it, and start the services you pick. ~10-15 min, no console.
 
   ./niosx deploy [--services LIST] [VMID] [NAME] [JOINTOKEN]
 

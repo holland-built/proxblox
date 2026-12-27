@@ -271,7 +271,7 @@ const SIZE = [['cores', 'Processors', 3, 64], ['memory', 'Memory in GB', 4, 256]
 const took = seconds => seconds < 60 ? Math.max(1, Math.round(seconds)) + ' s' : Math.round(seconds / 60) + ' min'
 const and = words => words.length > 1 ? words.slice(0, -1).join(', ') + ' and ' + words.at(-1) : words[0] || ''
 const underway = job => ['queued', 'running'].includes(job.state)
-let info, listed, timer, asked, sent = {}
+let info, listed, timer, asked, sent = {}, servers = []
 
 const names = services => services.map(id => info.services.find(([key]) => key === id)?.[1] || id)
 
@@ -282,7 +282,7 @@ async function hosts() {
     screen('Build a host')
     const {setup} = info
     const left = element('section', main.firstChild, 'left')
-    left.append(element('p', 'A NIOS-X server on your Proxmox, joined to the Portal and ready to use in 5 to 10 minutes.', 'soft'))
+    left.append(element('p', 'A NIOS-X server on your Proxmox, joined to the Portal and ready to use in 10 to 15 minutes.', 'soft'))
     const layout = group('two', left)
     main.append(layout)
     if (!setup.ready) {
@@ -437,7 +437,7 @@ function jobBlock(job) {
 // Only the times change between two looks, so nothing a person is about to press moves.
 function clockOf(block, job) {
     if (job.kind === 'build' && job.state !== 'queued') {
-        let left = 0, late = false
+        let left = 0, late = ''
         block.querySelectorAll('.num').forEach((node, n) => {
             const [start, end] = job.times[n] || []
             const usual = info.usual[n]
@@ -445,13 +445,13 @@ function clockOf(block, job) {
             else if (!start) left += usual
             else if (job.state === 'running') {
                 const rest = usual - (info.now - start)
-                late = rest < 0
+                late = rest >= 0 ? '' : n === STEPS.length ? 'A new server updates itself first.' : 'This step takes longer than usual.'
                 left += Math.max(rest, 0)
                 node.textContent = late ? took(info.now - start) + ' so far' : 'about ' + took(Math.max(rest, 5))
             }
         })
         const note = block.querySelector('.left-over')
-        if (note) note.textContent = (late ? 'This step takes longer than usual.' : left < 60 ? 'Less than a minute left.' : 'About ' + count(Math.round(left / 60), 'minute') + ' left.') + ' You can close this page.'
+        if (note) note.textContent = (late || (left < 60 ? 'Less than a minute left.' : 'About ' + count(Math.round(left / 60), 'minute') + ' left.')) + ' You can close this page.'
     } else if (job.state !== 'failed') block.querySelector('.left-over').textContent = job.state === 'queued' ? 'One host is worked on at a time. You can close this page.' : 'You can close this page.'
 }
 
@@ -732,16 +732,22 @@ async function change(id = 'move', name) {
     if (document.activeElement !== document.body) focusAfter = first
 }
 
+// The Portal is shared. Yours start with your initials, and then - _ or a space: sam-1 is not samuel-1.
+const isMine = name => name.toLowerCase().startsWith(state.owner.toLowerCase()) && '-_ '.includes(name[state.owner.length] || '?')
+
 // host: the one to move to, when a person came from the list of hosts.
 async function moveFields(form, demo, key, host) {
     if (state.key !== 'ok') return
     const {from, to} = form.elements
     const {rows} = await lines('names')
-    for (const row of rows) {
-        const label = row.name + (row.kind === 'pair' ? ' (HA pair)' : row.pair ? ' (in pair ' + row.pair + ')' : '')
-        from.add(new Option(label, row.id))
-        if (row.target) to.add(new Option(label, row.id))
-    }
+    servers = rows
+    for (const [select, some] of [[from, rows], [to, rows.filter(row => row.target)]])
+        for (const [label, mine] of [['Yours', true], ['Everyone else’s', false]]) {
+            const group = element('optgroup', some.filter(row => isMine(row.name) === mine).map(row =>
+                new Option(row.name + (row.kind === 'pair' ? ' (HA pair)' : row.pair ? ' (in pair ' + row.pair + ')' : ''), row.id)))
+            group.label = label
+            if (group.children.length) select.append(group)
+        }
     if (!rows.length) from.closest('label').nextElementSibling.textContent = 'This account has no DHCP servers yet.'
     const old = kept.get(key) || {}
     from.value = old.from || ''
@@ -901,7 +907,11 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
     if (moves) {
         const some = (...steps) => rows.filter(row => steps.includes(row.step)).map(row => row.text)
         const stays = some('blocked', 'there', 'unserved')
-        main.append(element('p', total, 'big'), element('p', some('leases')[0], 'note'),
+        const others = [fields.from, fields.to].map(id => servers.find(row => row.id === id)?.name).filter(name => name && !isMine(name))
+        main.append(element('p', total, 'big'),
+            ...(others.length ? [element('p', and(others) + (others[1] ? ' do not start with your initials. Check that they are yours to change.' :
+                ' does not start with your initials. Check that it is yours to change.'))] : []),
+            element('p', some('leases')[0], 'note'),
             ...(stays.length ? [element('h2', 'What stays, and why'), items(stays)] : []),
             ...(some('note').length ? [element('h2', 'Good to know'), items(some('note'))] : []),
             element('h2', 'Will be moved'), items(things))

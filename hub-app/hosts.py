@@ -7,7 +7,7 @@ ROOT = APP.parent
 SERVICES = dict(dns="DNS", dhcp="DHCP", ntp="NTP", anycast="Anycast", dgw="DGW", cdc="Data Connector", msad="MS AD Sync",
                 dfp="DNS Forwarding Proxy", orpheus="NIOS Grid Connector", authn="Access Authentication", discovery="Network Discovery")
 PRACTICE = dict(PVE="root@pve-lab", POOL="local-zfs", BRIDGE="vmbr0", IMG="proxmox:auto")
-USUAL = [15, 60, 150, 5, 60]        # seconds per step, until a build here has shown the real ones
+USUAL = [4, 39, 209, 1, 470]        # seconds per step of the first real build, until a build here has shown its own
 WAIT = 30 * 60                      # how long a new machine may take to reach the Portal
 NO_KEY = "Save the private SSH key for Proxmox in a file named .proxblox-proxmox-key in your home folder, then open Holland Hub again."
 NO_TOKEN = "Save the Portal's join token in a file named .proxblox-join-token in your home folder, then open Holland Hub again."

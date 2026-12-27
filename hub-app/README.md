@@ -35,7 +35,7 @@ Then open Holland Hub again, choose **Set up Proxmox**, and fill in the address,
 
 | Good to know | |
 |---|---|
-| Time | 5 to 10 minutes. You can close the page or restart the Hub. The build goes on where it was. |
+| Time | 10 to 15 minutes, most of it while the new server updates itself. You can close the page or restart the Hub. The build goes on where it was. |
 | Name | Starts with your initials, then letters and digits. The suggested number is never used twice. A demo can only use a host whose name ends with a number. |
 | Size | At least 3 processors, 4 GB memory and 64 GB disk. |
 | Services | The list comes from your account. Network Discovery cannot share a host with others. |
@@ -52,7 +52,7 @@ DNS, DHCP and NTP have been started on real hosts with these scripts. The other 
 
 Moves networks and their DHCP ranges from one DHCP server or HA pair to another. Open **Make changes**, or choose **Move DHCP here** next to one of your hosts. That link shows once the host is on, runs DHCP and is in the Portal.
 
-1. Pick **From** and **To**. Fill in **Only these networks** to move a few, or leave it empty for all.
+1. Pick **From** and **To**. Names that start with your initials come first, and the plan warns you about any other. Fill in **Only these networks** to move a few, or leave it empty for all.
 2. **See the plan** lists what will move, what stays and why. It changes nothing.
 3. **Move N networks** does it, then reads every item back from the Portal.
 
