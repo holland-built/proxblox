@@ -20,7 +20,7 @@ export function hands(page, keyboard = false) {
     page.on('request', req => { if (req.method() === 'POST') calls.push({path: new URL(req.url()).pathname, ...req.postDataJSON()}) })
     const back = safari ? 'Alt+Tab' : 'Tab'
     const idle = () => page.locator('main:not([inert])').waitFor()
-    const see = value => page.getByText(value, {exact: typeof value === 'string'}).first().waitFor()
+    const see = (value, options) => page.getByText(value, {exact: typeof value === 'string'}).first().waitFor(options)
     async function check() {
         await idle()
         assert.deepEqual(errors, [])
@@ -62,7 +62,7 @@ export function hands(page, keyboard = false) {
         assert.equal(await field.inputValue(), value)
     }
     const tick = name => use(page.getByLabel(name, {exact: true}), 'Space')
-    const heading = name => page.getByRole('heading', {name, exact: true}).waitFor()
+    const heading = (name, options) => page.getByRole('heading', {name, exact: true}).waitFor(options)
     // See the plan, read it, do it.
     async function agree(action, expected) {
         await press('See the plan')
@@ -220,7 +220,7 @@ export async function wholeCall(hand, {picture} = {}) {
 export async function wholeHost(hand, {picture} = {}) {
     const {page, calls, idle, see, check, press, go, fill, tick, use, heading, agree} = hand
     const row = name => page.locator('tbody tr', {hasText: name})
-    const slow = {timeout: 60000}
+    const slow = {timeout: 60000} // these start several programs, which takes long on a busy Mac
     await row('sample-254').waitFor(slow)
     await idle()
     assert.equal(await page.locator('header nav a').first().innerText(), 'Hosts')
@@ -254,7 +254,7 @@ export async function wholeHost(hand, {picture} = {}) {
     await see('3 processors, 8 GB memory, 64 GB disk')
     await tick('Data Connector')
     await press('Build host')
-    await heading('sample-255 is being built')
+    await heading('sample-255 is being built', slow)
     assert.deepEqual([calls.at(-1).services, calls.at(-1).memory], [['dns', 'dhcp', 'cdc'], '8'])
     await page.locator('.steps .now', {hasText: 'Join the Infoblox Portal'}).waitFor(slow)
     await see(/You can close this page\.$/)
@@ -262,11 +262,11 @@ export async function wholeHost(hand, {picture} = {}) {
     await check()
     if (picture) await page.screenshot({path: picture, fullPage: true})
     await page.reload() // The page closes. The build goes on.
-    await see('sample-255 is ready.')
+    await see('sample-255 is ready.', slow)
     await row('sample-255').getByText('DNS, DHCP, Data Connector').waitFor(slow)
 
     await press('Turn on: sample-253')
-    await see('sample-253 is on.')
+    await see('sample-253 is on.', slow)
     await page.getByRole('button', {name: 'Turn on: sample-253'}).waitFor({state: 'detached', ...slow})
     await press('Build a demo: sample-255')
     await heading('Prepare a customer demo')
@@ -281,7 +281,7 @@ export async function wholeHost(hand, {picture} = {}) {
     await go('Hosts')
     await row('sample-255').getByText('acme', {exact: true}).waitFor(slow)
     await press('Remove: sample-255')
-    await heading('Remove sample-255?')
+    await heading('Remove sample-255?', slow)
     await see('Its services: DNS, DHCP and Data Connector')
     await see(/^It runs DHCP/)
     await see(/^Your demo acme asks this host/)
@@ -290,7 +290,7 @@ export async function wholeHost(hand, {picture} = {}) {
     await row('sample-255').waitFor(slow)
     await press('Remove: sample-255')
     await press('Remove host')
-    await see('sample-255 is removed.')
+    await see('sample-255 is removed.', slow)
     await row('sample-255').waitFor({state: 'detached', ...slow})
     assert.equal(await page.getByLabel('Name', {exact: true}).inputValue(), 'sample-256', 'a number is never used twice')
 

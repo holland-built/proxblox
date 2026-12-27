@@ -306,7 +306,7 @@ async function hostFaults({page, calls, see, check, press, go, heading, open}) {
         await press('Try again: sample-254')
         await see('That job is no longer in the list.')
         await press('Remove: sample-254')
-        await heading('Remove sample-254?')
+        await heading('Remove sample-254?', {timeout: 60000})
     })
     await answer('hosts', body => ({...body, jobs: [{...job, state: 'running', text: '', times: [[body.now - 900, body.now - 880], [body.now - 880, body.now - 800], [body.now - 800, 0]]},
         {...job, id: 'a2', state: 'queued', name: '', vmid: '', text: '', times: []}]}), async () => {
