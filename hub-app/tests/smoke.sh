@@ -12,7 +12,7 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
-git archive HEAD hub-app scripts/portal.py scripts/demo-niosx.py scripts/change-niosx.py scripts/site_network.py scripts/site_lists.py scripts/site_retag.py scripts/site_retire.py scripts/site_end.py scripts/demo-template.json scripts/lib.sh niosx | tar -xf - -C "$work"
+git archive HEAD hub-app scripts terraform niosx | tar -xf - -C "$work"
 cd "$work"
 hub-app/build.sh
 version=$(awk '/^version:/ {print $2}' hub-app/app.yaml)
@@ -51,6 +51,13 @@ check() {
   docker exec -i "$container" python3 - "$1" < hub-app/tests/smoke.py
 }
 practice
+# Starting a service must work without a download, a home folder or a writable image.
+# Only on this Mac's own kind of processor: the provider crashes under emulation.
+docker exec "$container" bash -ec 'mkdir /tmp/t; cp /app/terraform/*.tf /app/terraform/.terraform.lock.hcl /tmp/t; cd /tmp/t
+  echo "{\"x-1\":{\"pool_id\":\"infra/pool/p1\",\"services\":[\"dns\"]}}" > hosts.json
+  HOME=/tmp TF_VAR_infoblox_api_key=made-up TF_VAR_hosts_file=/tmp/t/hosts.json tofu plan -no-color | grep -q "1 to add"; rm -r /tmp/t
+  until [ -f /data/practice/terraform/terraform.tfstate ]; do sleep .2; done; cd /data/practice/terraform; tofu state list'
+echo 'tofu and its provider work offline, read-only and as a normal user'
 check save
 docker logs "$container" > "$work/save.log" 2>&1
 remove
@@ -83,7 +90,7 @@ if command -v gitleaks >/dev/null; then
   # Scan the extracted application of both images, not two opaque tar archives.
   mkdir "$work/scan"
   mv hub-app/dist "$work/archives"
-  mv hub-app scripts niosx image-* ./*.history ./*.log "$work/scan/"
+  mv hub-app scripts terraform niosx image-* ./*.history ./*.log "$work/scan/"
   gitleaks dir --redact --no-banner "$work/scan"
   if grep -ERi '([[:alnum:]]+@[^ ]+\.(com|org)|BEGIN .*PRIVATE KEY|https?://(192\.168\.|10\.))' scan/image-* scan/*.log; then
     echo '9 failed. Review the suspected private data'

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Practice only: the pretend ssh-keyscan.
+exec python3 -I -S "$(dirname "$0")/../practice_host.py" keyscan "$@"

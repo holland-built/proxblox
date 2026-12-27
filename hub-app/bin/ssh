@@ -1,0 +1,3 @@
+#!/bin/sh
+# The scripts call plain ssh. In the app its key and settings come from the server, not from a home folder.
+exec "$PROXBLOX_SSH" -F "$PROXBLOX_SSH_CONFIG" "$@"

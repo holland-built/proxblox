@@ -26,8 +26,8 @@ PIN = ("--vmid", "250", "--name", "tester-250")
 
 # ---- the service menu: does it render, and does it parse both forms? ----
 case("menu renders, Enter takes the default", inputs=["", "", ""], env=HALT,
-     has=["Services available in this tenant:", "1) dfp", "11) dgw",
-          ">> services: dns,dhcp"])
+     has=["Services available in this tenant:", "1) dfp", "10) dgw",
+          ">> services: dns,dhcp"], hasnt=["orpheus"])
 case("numbers pick services", inputs=["", "", "2,3"], env=HALT, has=[">> services: dns,dhcp"])
 case("names pick services", inputs=["", "", "dns,ntp"], env=HALT, has=[">> services: dns,ntp"])
 case("numbers and names mixed", inputs=["", "", "2,ntp"], env=HALT, has=[">> services: dns,ntp"])
@@ -40,6 +40,10 @@ case("out-of-range number is rejected", inputs=["", "", "99"], rc=1,
      has=["!! no service numbered 99"], log_hasnt=["RSYNC"])
 case("unknown service name is rejected", inputs=["", "", "banana"], rc=1,
      has=["is not a service this tenant offers"], log_hasnt=["RSYNC"])
+
+for args in (("--services", "dns,orpheus") + PIN, ("--services=orpheus",) + PIN):
+    case("NIOS Grid Connector is refused before anything is made: " + args[0], args=args, rc=1,
+         has=["NIOS Grid Connector (orpheus) runs only on NIOS appliances"], log_hasnt=["RSYNC", "ALLOCATE", "REMOTE-SCRIPT"])
 
 # ---- the tenant list itself ----
 case("unreachable API falls back to the cached list, and says so",
@@ -145,5 +149,36 @@ case("a root Proxmox login does not use sudo",
 case("a non-root login allocates the VMID through sudo",
      setup=non_root_login, args=("--services", "none"), inputs=["", ""], env=HALT,
      log_has=["SSH-SUDO", "ALLOCATE"])
+
+# ---- an image that is already on Proxmox (what the Hub app uses) ----
+def image_on_proxmox(ws, value="proxmox:auto"):
+    cfg = open(ws.config).read()
+    open(ws.config, "w").write(cfg.replace('IMG="%s"' % ws.img, 'IMG="%s"' % value))
+
+
+case("an image on Proxmox is used without an upload",
+     setup=image_on_proxmox, args=("--services", "none") + PIN,
+     has=["image on Proxmox: NIOS-X_test.qcow2", "nothing to upload"],
+     capture_has=['"/var/lib/vz/template/qcow/NIOS-X_test.qcow2"'], log_has=["QM-START"], log_hasnt=["RSYNC"])
+case("a named image on Proxmox is used as given",
+     setup=lambda ws: image_on_proxmox(ws, "proxmox:NIOS-X_other.qcow2"), args=("--services", "none") + PIN,
+     capture_has=['"/var/lib/vz/template/qcow/NIOS-X_other.qcow2"'], log_hasnt=["RSYNC", "IMAGE"])
+case("no image on Proxmox stops before an id is used up",
+     setup=image_on_proxmox, args=("--services", "none"), inputs=["", ""], env={"STUB_IMAGE": ""}, rc=1,
+     has=["no NIOS-X image on Proxmox"], log_hasnt=["ALLOCATE", "REMOTE-SCRIPT"])
+case("an image name that would inject a command is refused",
+     setup=lambda ws: image_on_proxmox(ws, "proxmox:x;reboot"), args=("--services", "none") + PIN, rc=1,
+     has=["may only have letters"], log_hasnt=["REMOTE-SCRIPT"])
+
+# ---- --resume --confirm: the name stands in for the question ----
+case("resume --confirm with the exact name goes on without asking",
+     args=("--resume", "250", "--services", "none", "--no-wait", "--confirm", "tester-250"),
+     env={"STUB_QM_CONFIG": VM_NO_SEED}, rc=0, hasnt=["Resume this VM?"], log_has=["REMOTE-SCRIPT", "QM-START"])
+case("resume --confirm with another name changes nothing",
+     args=("--resume", "250", "--services", "none", "--confirm", "tester-251"),
+     env={"STUB_QM_CONFIG": VM_NO_SEED}, rc=2, has=["Nothing changed"], log_hasnt=["REMOTE-SCRIPT", "QM-START"])
+case("--confirm does not open a VM this tool did not build",
+     args=("--resume", "250", "--services", "none", "--confirm", "someone-elses-vm"),
+     env={"STUB_QM_CONFIG": VM_FOREIGN}, rc=1, has=["not built by this tool"], log_hasnt=["REMOTE-SCRIPT"])
 
 sys.exit(report())

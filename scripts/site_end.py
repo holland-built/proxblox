@@ -21,6 +21,11 @@ def describe(run):
     if job == "retag":
         return "Tag %s set to %s on %d address block%s in %s" % (
             run["tag"], run["value"], len(texts), "" if len(texts) == 1 else "s", run["name"])
+    if job == "move":
+        look = sum(o["state"] == "sending" for o in run["made"])     # sent, and the answer never came
+        return "%s moved from %s to %s%s" % (", ".join(texts[:2]) + (" and %d more" % (len(texts) - 2) if len(texts) > 2
+                                                                     else "") or "Nothing", run["old_name"], run["new_name"],
+                                             ". %d needs a second look" % look if look == 1 else ". %d need a second look" % look if look else "")
     return ", ".join(texts[:2]) if job else run["name"]
 
 

@@ -26,8 +26,9 @@ SERVICES=$(printf '%s' "$SERVICES" | tr -d '[:space:]')
 case "$SERVICES" in
   ""|none) echo "!! no services requested — nothing to do" >&2; exit 1 ;;
 esac
+niosx_check_services "$SERVICES"
 
-TF=$HERE/terraform
+TF=${NIOSX_TF_DIR:-$HERE/terraform}
 SEC=${NIOSX_SECRETS:-$TF/secrets.auto.tfvars}
 # One file, read by this script AND by Terraform: the override sets both.
 JSON=${NIOSX_HOSTS_JSON:-$TF/niosx_hosts.json}
@@ -44,7 +45,7 @@ case "$KEY" in
 esac
 
 # validate requested services against what the tenant actually offers
-APPS=$(curl -s --max-time 20 -H "Authorization: Token $KEY" "$CSP/api/infra/v1/applications" \
+APPS=$(NIOSX_MAX_TIME=20 niosx_get "$CSP/api/infra/v1/applications" | sed '$d' \
        | python3 -c 'import sys,json;print(",".join(json.load(sys.stdin).get("results",{}).get("applications",[])))' 2>/dev/null || true)
 if [ -n "$APPS" ]; then
   for want in $(printf '%s' "$SERVICES" | tr ',' ' '); do
@@ -57,24 +58,27 @@ else
   echo "!! could not verify service names with CSP (continuing)" >&2
 fi
 
-# MAC of the VM (explicit failure, not masked by pipefail)
-if ! VMCONF=$(ssh "$PVE" "$PVE_SUDO qm config $VMID" 2>&1); then
+niosx_own "$VMID" || exit 1
+
+# MAC of the VM, as read by the same script that checked which machine it is.
+# Without a build ID: read here (explicit failure, not masked by pipefail)
+if [ -n "$B_ID" ]; then MAC=$B_MAC
+elif ! VMCONF=$(ssh "$PVE" "$PVE_SUDO qm config $VMID" 2>&1); then
   echo "!! could not read config for VM $VMID on $PVE:" >&2
   printf '%s\n' "$VMCONF" >&2; exit 1
+else
+  MAC=$(printf '%s\n' "$VMCONF" | sed -nE 's/^net0:.*virtio=([0-9A-Fa-f:]{17}).*/\1/p' | tr 'A-Z' 'a-z')
 fi
-MAC=$(printf '%s\n' "$VMCONF" | sed -nE 's/^net0:.*virtio=([0-9A-Fa-f:]{17}).*/\1/p' | tr 'A-Z' 'a-z')
 [ -n "$MAC" ] || { echo "!! no net0 MAC found for VM $VMID" >&2; exit 1; }
 
 # one server-side filtered lookup — returns id + pool for this host only
 lookup() {
-  curl -s --max-time 40 -G -H "Authorization: Token $KEY" \
+  NIOSX_MAX_TIME=40 niosx_get -G \
        --data-urlencode "_filter=mac_address==\"$MAC\"" \
-       "$CSP/api/infra/v1/detail_hosts" \
+       "$CSP/api/infra/v1/detail_hosts" | niosx_results \
   | python3 -c '
 import sys,json
-try: d=json.load(sys.stdin)
-except Exception: print("\t"); raise SystemExit
-r=(d.get("results") or [])
+r=json.load(sys.stdin)
 h=r[0] if r else {}
 print("%s\x1f%s" % (h.get("id") or "", ((h.get("pool") or {}).get("pool_id") or "")))
 ' 2>/dev/null || printf '\037'
@@ -92,15 +96,14 @@ EOF2
 done
 [ -n "${POOL:-}" ] || { echo "!! timed out waiting for VM $VMID to register in CSP" >&2; exit 1; }
 echo ">> registered. pool_id = infra/pool/$POOL"
+niosx_drop_token "$VMID" "$LABEL" || true    # tried again below
 
 # Rename away from the generated ZTP name. PATCH returns 501; PUT needs pool_id.
 if [ -n "${HOSTID:-}" ]; then
   BODY=$(python3 -c 'import json,sys; print(json.dumps({"display_name": sys.argv[1], "pool_id": sys.argv[2]}))' \
            "$LABEL" "infra/pool/$POOL")
-  rc=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --max-time 40 \
-        -H "Authorization: Token $KEY" -H 'Content-Type: application/json' \
-        -d "$BODY" \
-        "$CSP/api/infra/v1/hosts/$HOSTID" || echo 000)
+  rc=$(NIOSX_MAX_TIME=40 niosx_get -o /dev/null -X PUT -H 'Content-Type: application/json' \
+        -d "$BODY" "$CSP/api/infra/v1/hosts/$HOSTID" | tail -n 1) || rc=000
   if [ "$rc" = "200" ]; then echo ">> renamed host in CSP to $LABEL"
   else echo "!! rename failed (HTTP $rc) — continuing; host keeps its ZTP name" >&2; fi
 fi
@@ -128,3 +131,5 @@ PY
 echo ">> starting services on $LABEL: $SERVICES"
 cd "$TF"
 tofu apply -auto-approve
+niosx_drop_token "$VMID" "$LABEL" || {
+  echo "!! the services are started, but that last step is not done. Run this again: ./niosx add $VMID $LABEL $SERVICES" >&2; exit 4; }

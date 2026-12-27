@@ -10,6 +10,7 @@
 #   ./niosx show     [vmid]           offline demo steps
 #   ./niosx demo     plan|build|clear|status   build a customer demo, clear what it made
 #   ./niosx zone     plan|copy|clear|status    copy a DNS zone in one account, clear what it added
+#   ./niosx move     plan|apply|clear|status   move networks to another DHCP server or pair
 #   ./niosx bulk     plan|apply|clear|status   add many from a file in changes/, clear what it added
 #   ./niosx test                      run the stubbed test suite
 #
@@ -70,6 +71,13 @@ NIOS-X on Proxmox.
         Type the action exactly. Clear the disable run to turn the old zone
         back on. Delete saves a private copy of the records and cannot be undone.
 
+  ./niosx move names
+  ./niosx move plan|apply --from NAME --to NAME [--subnet CIDR] [--space S]
+        [--max N]
+        Move networks and their DHCP ranges to another DHCP server or HA pair.
+        Plan first, then apply with --check. move clear --run RUN-ID puts back
+        only what that run moved. Leases do not move.
+
   ./niosx retag plan|apply --space S --tag KEY --value NEW
         [--where-tag KEY --where-value VALUE] [--under CIDR]
         Choose at least one filter. Change up to 500 address blocks.
@@ -116,7 +124,7 @@ case "$cmd" in
   check|status)    exec "$HERE/scripts/check-niosx.sh" "$@" ;;
   ready|show)      exec "$HERE/scripts/$cmd-niosx.sh" "$@" ;;
   demo)            exec python3 "$HERE/scripts/demo-niosx.py" "$@" ;;
-  zone|bulk|one|network|lists|retag|compare|runs|end)   exec python3 "$HERE/scripts/change-niosx.py" "$cmd" "$@" ;;
+  zone|bulk|one|move|network|lists|retag|compare|runs|end)   exec python3 "$HERE/scripts/change-niosx.py" "$cmd" "$@" ;;
   list)            exec "$HERE/scripts/list-niosx.sh" "$@" ;;
   test)            exec "$HERE/tests/run-all.sh" "$@" ;;
   ""|help|-h|--help)    usage; exit 0 ;;

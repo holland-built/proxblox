@@ -1,3 +1,14 @@
+# 1.4.0
+
+- Build a host is the first page: pick a name and services, and Proxblox makes the server on your Proxmox and joins it to the Portal.
+- Pick from 10 services. Discovery Gateway and Network Discovery each get a host of their own. NIOS Grid Connector is not in the list, because the Portal allows it only on NIOS appliances.
+- Move DHCP: move networks and their ranges to another DHCP server or HA pair, from Make changes or from one of your hosts. See first what moves and what stays, and undo exactly that move.
+- Builds go on when you close the page or restart the Hub. You see five steps with their times, and what to do when one stops.
+- See your hosts, turn one on, put a demo on it, or remove it after checking what goes.
+- Every host gets a random build ID. Proxblox starts, checks and removes only the exact machine it built, and stops when anything changed since you looked.
+- You confirm the fingerprint of your Proxmox once. A changed one is refused until you enter the new fingerprint.
+- New settings: your Proxmox address, login, storage and bridge. Two new key files: an SSH key for Proxmox and a join token. Demos work without them.
+
 # 1.3.1
 
 - A deleted zone can be restored from the Portal's recycle bin for up to 30 days. The app now says so, and says where.

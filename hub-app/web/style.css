@@ -53,6 +53,7 @@ input[type=file] { padding: 6px }
 input::file-selector-button { font: inherit }
 form button { justify-self: start }
 .hint, form > .wrong { margin-top: -10px }
+.hint:empty { display: none }
 [aria-invalid] { border: 2px solid var(--red) }
 details { max-width: 720px }
 summary { min-height: 44px; padding: 10px 0; font-weight: 600; cursor: pointer }
@@ -60,6 +61,39 @@ form details[open] { display: grid; gap: 16px }
 .intro, .note { max-width: 640px }
 .note { padding: 12px 16px; border-left: 3px solid var(--edge); background: #f6f6f7 }
 .big { font-size: 18px }
+.two { display: grid; grid-template: auto 1fr / 380px minmax(0, 1fr); column-gap: 56px }
+.two .left { grid-row: 1 / 3; display: grid; gap: 20px; align-content: start; padding-right: 40px; border-right: 1px solid var(--line) }
+.left form { gap: 20px }
+.left .primary { min-height: 48px; justify-self: stretch }
+.goes a, .size summary { min-height: 44px; margin-block: -10px }
+.goes b { color: inherit }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0 }
+legend { padding: 0; font-weight: 600 }
+.checks { display: flex; flex-wrap: wrap; gap: 0 20px }
+.checks label, .check { display: flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 500 }
+input[type=checkbox] { flex: none; width: 20px; height: 20px; min-height: 0; min-width: 0; margin: 0; accent-color: var(--green) }
+.size summary { display: inline-flex; align-items: center; list-style: none; font-weight: 500 }
+.size summary::-webkit-details-marker { display: none }
+.size details[open] summary { margin-bottom: 0; justify-self: start }
+.news:empty { display: none }
+.building section + section, .news + div:not(:empty) { margin-top: 0 }
+.building section, .news { margin-bottom: 36px }
+.building section > .actions { margin-top: 12px }
+.left-over { margin-top: 4px }
+.steps { list-style: none; margin-top: 8px; max-width: 460px }
+.steps li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 8px; padding: 5px 0; color: var(--soft) }
+.steps li::before { content: ""; box-sizing: border-box; width: 16px; height: 16px; margin-top: 4px; border: 2px solid var(--edge); border-radius: 50% }
+.steps .past, .steps .now, .steps .stopped { color: var(--ink) }
+.steps .now, .steps .stopped { font-weight: 600 }
+.steps .past::before { background: var(--green); border-color: var(--green) }
+.steps .now::before { border: 4px solid var(--green) }
+.steps .stopped::before { border: 4px solid var(--red) }
+.num { font-variant-numeric: tabular-nums }
+.mine > * + * { margin-top: 8px }
+.mine td { vertical-align: top }
+.mine td div > .soft { display: block }
+.mine td .quiet { margin-block: -10px; background: none }
+.mine .actions { gap: 0 16px }
 .typed { max-width: 320px }
 .split { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 48px; align-items: start }
 .split section > * + * { margin-top: 16px }
@@ -99,9 +133,16 @@ td:last-child { padding-right: 0 }
 td .actions { justify-content: end }
 .items { list-style: none }
 .items li { padding: 10px 0; border-bottom: 1px solid var(--line) }
+@media (max-width: 1279px) {
+    .two { display: flex; flex-direction: column }
+    .building { order: -1 }
+    .building:has(section) { padding-bottom: 24px; margin-bottom: 24px; border-bottom: 1px solid var(--line) }
+    .building section:last-child { margin-bottom: 0 }
+    .two .left { padding: 0 0 28px; margin-bottom: 28px; border: 0; border-bottom: 1px solid var(--line) }
+}
 @media (max-width: 900px) {
     header { flex-wrap: wrap; gap: 0 16px; padding: 12px 16px 0 }
-    header nav { order: 3; width: 100%; min-height: 48px; margin-left: -14px }
+    header nav { order: 3; width: 100%; min-height: 48px; margin-left: -10px }
     main { padding: 24px 16px 32px }
     body > div:not(:empty) { margin: 16px 16px 0 }
     .right { margin-left: 0 }
@@ -110,6 +151,8 @@ td .actions { justify-content: end }
     .jobs a[aria-current] { box-shadow: none; text-decoration: underline; text-underline-offset: 5px }
     .cols { display: none }
     .walk { margin-top: 20px }
+    .mine td .actions { margin-top: 14px }
+    header nav a { padding: 0 10px }
     .walk li:not(.since) { grid-template-columns: 24px minmax(0, 1fr); gap: 6px 12px }
     .walk li > * { grid-column: 2 }
     .walk li > .number { grid-column: 1 }
@@ -123,7 +166,13 @@ td .actions { justify-content: end }
     td:empty { display: none }
     td .actions { justify-content: start }
 }
+@media (max-width: 360px) {
+    header nav a { padding: 0 6px; font-size: 15px }
+    header nav { margin-left: -6px }
+}
 .lookup { line-height: 22px }
 @media (min-width: 901px) {
+    .mine th, .mine td > .num, .mine td .quiet { white-space: nowrap }
+    .mine td > b { display: block; width: max-content; max-width: 24ch }
     .walk li:has(.lookup) { grid-template-columns: 32px 170px minmax(0, 1fr) minmax(0, calc((100% - 458px) * 1.05 / 2.05 - 100px)) 260px }
 }

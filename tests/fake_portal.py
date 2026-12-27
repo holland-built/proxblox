@@ -17,6 +17,8 @@ then the JSON body. What it holds lives in portal.json beside the stub log.
                         else's record with another TTL takes the name it asked for) or
                         "garbled" (a list answers 200 with a body that is not JSON)
   STUB_PAGE_FAIL        a list read from this _offset on answers 500
+  STUB_PORTAL_EDIT      {"after": "<METHOD> <path>", "set": {id: object, or null}}: someone else's edit, made
+                        once, right after the first call that starts so
   STUB_PAGE_CAP         a list page holds at most this many, whatever _limit asks
 
 DNS views are found by name: default (dns/view/1) and lab (dns/view/2), unless
@@ -43,7 +45,7 @@ with open(os.environ["STUB_LOG"], "a") as f:
     f.write("%s %s\n" % (method, path))
 
 pending = None
-if method in ("PATCH", "DELETE") and kind.startswith(("dns/auth_zone/", "ipam/address_block/")):
+if method in ("PATCH", "DELETE") and kind.startswith(("dns/auth_zone/", "ipam/address_block/", "ipam/subnet/", "ipam/range/")):
     runs = env("NIOSX_RUNS_DIR")
     for filename in os.listdir(runs):
         if filename.endswith(".json"):
@@ -114,15 +116,17 @@ elif method == "GET" and path.startswith(DDI) and int(query.get("_offset", 0)) >
     code = 500
 elif method == "GET" and kind.count("/") == 2:           # one object, by its id
     code, body = (200, {"result": dict(st["live"][kind], id=kind)}) if kind in st["live"] else (404, {})
-elif method == "GET" and path.startswith(DDI) and terms:
+elif method == "GET" and path.startswith(DDI) and (terms or kind in ("dhcp/ha_group", "dhcp/host", "ipam/ip_space")):
     # the objects of this kind that match every term, by field or by tag, as the real lists do
     found = [dict(o, id=i) for i, o in dict(st["live"], **st["own"]).items() if i.rsplit("/", 1)[0] == kind
              and all(v == f.get(k) if op == "==" else v in f.get(k, "")
                      for f in [o.get("tags", {}) if flt.startswith("_t") else o] for k, op, v in terms)]
     found.sort(key=lambda o: o["id"])
-    start = int(query.get("_offset", 0))
+    start, matched = int(query.get("_offset", 0)), len(found)
     found = found[start:start + min(int(query.get("_limit", 10**9)), int(env("STUB_PAGE_CAP", 10**9)))]
     body = {"results": found} if found else {}
+    if "_is_total_size_needed" in query and kind in ("ipam/subnet", "dhcp/ha_group"):   # the real one: not for ranges
+        body = {"results": found, "page": {"total_size": str(matched)}}
 elif method == "POST":
     if env("STUB_SLOW_POST"):
         import time
@@ -175,6 +179,11 @@ elif method == "DELETE":
     st["own"] = {i: o for i, o in st["own"].items() if o.get("zone", o.get("parent")) != kind}
     if hit and how == "lost":
         code = 0
+other = json.loads(env("STUB_PORTAL_EDIT", "{}"))
+if other and not st.get("edited") and ("%s %s" % (method, path)).startswith(other["after"]):
+    st["edited"] = True
+    st["live"].update(other["set"])
+    st["live"] = {i: o for i, o in st["live"].items() if o is not None}
 with open(store, "w") as f:
     json.dump(st, f)
 print(code)

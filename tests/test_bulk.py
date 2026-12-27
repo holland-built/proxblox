@@ -324,7 +324,7 @@ def undo_list(ws):
     *items, last = [json.loads(line) for line in out.splitlines()]
     same(last, {"done": True, "ok": True, "run": ""}, "runs final line")
     for row in items:
-        same(sorted(row), ["at", "block", "call", "job", "made", "run", "space", "state", "text", "what", "when", "zone"], "runs fields")
+        same(sorted(row), ["at", "block", "call", "job", "made", "run", "server", "space", "state", "text", "what", "when", "zone"], "runs fields")
         assert row["when"] and row["what"], "missing date or description"
     return items
 

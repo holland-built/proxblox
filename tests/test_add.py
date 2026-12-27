@@ -32,6 +32,9 @@ def recorded(ws):
     return problems
 
 
+case("NIOS Grid Connector is refused, and nothing is changed",
+     script=ADD, args=("250", "tester-250", "dns,orpheus"), env=REGISTERED, rc=1,
+     has=["NIOS Grid Connector (orpheus) runs only on NIOS appliances"], log_hasnt=["WRITE", "TOFU: apply -auto-approve"])
 case("a host that has registered is renamed, recorded and applied",
      script=ADD, args=("250", "tester-250", "dns,dhcp"), env=REGISTERED,
      rc=0, after=recorded,

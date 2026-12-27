@@ -50,7 +50,9 @@ if sys.argv[1] == "save":
     assert lines[-2]["state"] == "ok" and "answered" in lines[-2]["text"]
     copy = start(dict(job="zone", zone="sample.lab.example.com", to_zone="copy.example.com"))
     clear("zone", copy)
-    print("3 passed. Offline demo, local DNS and zone copy")
+    clear("move", start({"job": "move", "from": "dhcp/ha_group/old", "to": "dhcp/host/903"}))
+    call("/api/host-build", dict(services=["dns", "ntp"]))
+    print("3 passed. Offline demo, local DNS, zone copy and DHCP move")
     print("4 passed. Normal user, read-only system")
 elif sys.argv[1] == "replace":
     assert state["owner"] == "alex"
@@ -67,3 +69,12 @@ else:
     print("Run after stop:", run["state"])
     clear("bulk", run["run"])
     print("Interrupted job visible and cleared")
+    for _ in range(240):                    # it was being built when the container was replaced, twice
+        job = call("/api/hosts")[0]["jobs"][-1]
+        if job["state"] in ("done", "failed"):
+            break
+        time.sleep(.5)
+    assert (job["state"], job["name"]) == ("done", "alex-255"), job
+    host = next(h for h in call("/api/host-list")[0]["hosts"] if h["name"] == "alex-255")
+    assert host["on"] and host["services"] == ["dns", "ntp"], host
+    print("A host that was being built was finished after both replacements")
