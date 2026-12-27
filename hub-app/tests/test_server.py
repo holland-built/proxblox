@@ -777,6 +777,10 @@ class Practice(unittest.TestCase):
         self.request("history", {})
         self.assertEqual({(r["job"], r["run"]) for r in self.lines[:-1]}, {(r["job"], r["run"]) for r in runs})
         store = self.root / "practice" / "portal.json"
+        def made():     # what is in the space of this test, by address
+            return [o for o in json.loads(store.read_text()).values() if o.get("space") == "ipam/ip_space/practice"
+                    and str(o.get("address") or o.get("start")).startswith("198.51.100.")]
+        self.assertEqual(len(made()), 2, "the subnet and its range")
         before = store.read_bytes()
         for template in ("", "Asia Pacific"):
             comparison = self.request("compare", dict(space="practice", template=template))
@@ -795,7 +799,8 @@ class Practice(unittest.TestCase):
                 self.assertIn("www.example.com", store.read_text())
                 self.assertNotIn("mail.example.com", store.read_text())
         self.assertNotIn("www.example.com", store.read_text())
-        self.assertNotIn("198.51.100.", store.read_text())
+        self.assertEqual(made(), [])
+        self.assertNotIn("T-123", store.read_text())
         self.assertFalse(Path(os.environ["STUB_LOG"]).exists(), "Practice used curl")
 
     def test_one_token(self):

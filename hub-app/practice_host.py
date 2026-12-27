@@ -136,6 +136,8 @@ def ssh(args):
         time.sleep(PAUSE)
         machines.remove(found("qm destroy"))
         save(state)
+    elif "is a new machine by now" in text:      # the seed of a machine that is gone
+        pass
     elif "qm status" in text and "for i in" not in text:
         m = found("qm status")
         if not m:
