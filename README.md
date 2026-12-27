@@ -317,20 +317,24 @@ out.
 - Plan changes nothing and also names ranges that have no server at all.
 - Each network moves before its ranges. If the Portal refuses a network, its
   ranges stay with it and the rest carries on.
-- Every change is read back from the Portal.
+- A network stays put if one of its ranges is on a third server. Plan names it.
+- Every change is read back from the Portal, and all of them once more at the
+  end.
+- The Portal has no "change only if unchanged" for these. An edit made in the
+  moment between Proxblox's last look and its write is overwritten.
 - You cannot move to a NIOS server, to one half of an HA pair or into another
   IP space.
 - Clear puts back only what that run moved, and only where it is still where
-  the run put it. What was on the new server before stays there.
+  the run put it. What was on the new server before stays there. If the answer
+  to a change was lost, clear asks you to look in the Portal.
 
 The last plan or apply is also saved as `~/.config/niosx/runs/move-report.csv`.
 
 The planning and writing code is
 [infoblox-ha-move](https://github.com/holland-built/infoblox-ha-move) (MIT).
-It is in `scripts/move_ha_group.py` and still runs on its own, for example to
-give a server to ranges that have none:
-`python3 scripts/move_ha_group.py --fix-ranges --old <name>`. Add `--apply` to
-write. Changes made that way have no run to clear.
+It is in `scripts/move_ha_group.py`. Run on its own it only shows, for example
+the ranges that have no server:
+`python3 scripts/move_ha_group.py --fix-ranges --old <name>`.
 
 </details>
 

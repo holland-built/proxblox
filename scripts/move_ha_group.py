@@ -122,21 +122,24 @@ def get_all(path, key, fields, extra=None):
     asks for; assuming a short page means the end would silently truncate the
     plan and quietly miss objects.
     """
-    out, offset = [], 0
+    out, offset, totals = [], 0, set()
     while True:
         params = {"_fields": fields, "_limit": PAGE, "_offset": offset,
-                  "_order_by": "id"}
+                  "_order_by": "id", "_is_total_size_needed": "true"}
         if extra:
             params.update(extra)
         url = BASE + path + "?" + urllib.parse.urlencode(params)
         _, payload = _request("GET", url, key)
-        if not payload:         # Proxblox: a list with nothing in it can come back as a bare {}
-            return out
-        if "results" not in payload:
+        # Proxblox: a list with nothing in it can come back as a bare {}. The Portal gives a total for some lists.
+        total = (payload.get("page") or {}).get("total_size")
+        totals |= {int(total)} if total is not None else set()
+        if payload and "results" not in payload:
             raise ApiError("Unexpected response from %s: no 'results' field." % path)
-        chunk = payload["results"] or []
+        chunk = payload.get("results") or []
         out.extend(chunk)
-        if not chunk:
+        if not chunk:           # Proxblox: a list that moved under the paging may miss a row or repeat one
+            if totals - {len(out)} or len({r.get("id") for r in out}) != len(out):
+                raise ApiError("The list changed while it was read (%s). Try again." % path)
             return out
         offset += len(chunk)
 
@@ -578,7 +581,7 @@ def fix_ranges(old, key, args, sname, space_id=None):
         write_report(args.report, rows)
         print("DRY RUN complete. Nothing was changed.")
         print("Full plan written to: %s" % os.path.abspath(args.report))
-        print("Re-run the same command with --apply to set these.")
+        print("Set these in the Portal.")
         return 0
 
     ok = fail = skipped = 0
@@ -648,10 +651,10 @@ def fix_ranges(old, key, args, sname, space_id=None):
 
 # ---------------------------------------------------------------- writing
 
-def write_rows(rows, old, new, key, patch=patch_dhcp_host):
+def write_rows(rows, old, new, key, patch=patch_dhcp_host, read=current_dhcp_host):
     """Write the planned rows and note each result. Returns the counts and what someone else moved meanwhile.
 
-    Proxblox: this loop was inside main(). It is a function so ./niosx move can use it, with its own patch.
+    Proxblox: this loop was inside main(). It is a function so ./niosx move can use it, with its own read and patch.
     """
     # Subnets before ranges: a range whose host no longer serves the parent
     # subnet stops issuing leases, so close that window from the top down.
@@ -671,7 +674,7 @@ def write_rows(rows, old, new, key, patch=patch_dhcp_host):
             # The plan was built moments ago, but someone else may have
             # touched this object since. Only move what still points at
             # the group we were asked to move away from.
-            live = current_dhcp_host(coll, row["id"], key)
+            live = read(coll, row["id"], key)
             if live != old["id"]:
                 # Already on the target is a job someone else finished.
                 # Anywhere else is a third party moving it mid-run, and
@@ -747,6 +750,8 @@ def main():
                 "\n\nNot an Infoblox product: unsupported, unaffiliated, "
                 "no warranty. Use at your own risk.")
     args = p.parse_args()
+    if args.apply:      # Proxblox: writes need the plan check, the run record and the undo. The code below stays as it was
+        p.error("this command only shows. Make the move with: ./niosx move plan, then ./niosx move apply")
 
     try:                # Proxblox: the key every other job uses
         key = portal.key()
@@ -956,7 +961,7 @@ def main():
             write_report(args.report, rows)
             print("DRY RUN complete. Nothing was changed.")
             print("Full plan written to: %s" % os.path.abspath(args.report))
-            print("Re-run the same command with --apply to make these changes.")
+            print("Make the move with: ./niosx move plan")
             return 0
 
         try:

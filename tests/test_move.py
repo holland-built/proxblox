@@ -37,7 +37,7 @@ def setup(ws):
               SUB + "1": subnet(1), RNG + "1": pool(1, 1), RNG + "2": pool(1, 1, at=12),
               SUB + "2": subnet(2), RNG + "3": pool(2, 2),
               SUB + "3": subnet(3, NEW), RNG + "4": pool(3, 3, NEW),      # already on the target before any move
-              SUB + "4": subnet(4, None), RNG + "5": pool(4, 4)})          # a range whose network is served by nothing
+              SUB + "4": subnet(4, NEW), RNG + "5": pool(4, 4)})           # a range left behind when its network moved
 
 
 def call(ws, cmd, *args, ok=True, **env):
@@ -58,6 +58,17 @@ def on(ws):
     return {i: o["dhcp_host"] for i, o in portal(ws).items() if i.startswith((SUB, RNG))}
 
 
+def later_look(ws, run, seconds=61):
+    """The one entry still on record, with its first look that much longer ago."""
+    path = Path(ws.dir, "runs", run + ".json")
+    data = json.loads(path.read_text())
+    same(len(data["made"]), 1, "entries left")
+    if "seen" in data["made"][0]:
+        data["made"][0]["seen"] -= seconds
+        path.write_text(json.dumps(data))
+    return data["made"][0]
+
+
 def said(steps, *words):
     return [s for s in steps if all(w in s["text"] for w in words)]
 
@@ -74,7 +85,7 @@ def lifecycle(ws):
     same(len(said(steps, "2 networks and 4 DHCP ranges")), 1, "count")
     steps, last = call(ws, "apply", *LANDED, "--check", last["check"], "--ticket", "T1")
     after = on(ws)
-    same(set(after.values()), {NEW, None}, "all moved")
+    same(set(after.values()), {NEW}, "all moved")
     run = record(ws)
     same([(p[0], p[1], p[2]["id"]) for p in portal(ws, "patches")],
          [(e["id"], {"dhcp_host": NEW}, e["id"]) for e in run["made"]], "one field, on record before each write")
@@ -153,14 +164,17 @@ def later(ws):
     live[SUB + "1"]["dhcp_host"] = PAIR         # its ranges still point where this run put them
     del live[RNG + "3"]
     seed(ws, live)
-    dry, _ = call(ws, "clear", "--run", run, "--dry-run")
-    steps, _ = call(ws, "clear", "--run", run)
+    dry, _ = call(ws, "clear", "--run", run, "--dry-run", ok=False)
+    steps, _ = call(ws, "clear", "--run", run, ok=False)
     now = on(ws)
     same([now[i] for i in (SUB + "1", RNG + "1", RNG + "2", SUB + "2", RNG + "5")], [PAIR, NEW, NEW, OLD, OLD], "after")
     for lines in (dry, steps):
-        same((len(said(lines, "Left alone", "by someone else since")), len(said(lines, "someone else changed its network")),
+        same((len(said(lines, "Left alone", "by someone else since")), len(said(lines, "its network is not on old-server")),
               len(said(lines, "is gone"))), (1, 2, 1), "explained")
-    same(states(ws, "move"), [], "closed")
+    same([e["id"] for e in record(ws)["made"]], [RNG + "1", RNG + "2"], "the held ranges stay on record")
+    portal(ws, add={SUB + "1": subnet(1)})
+    call(ws, "clear", "--run", run)
+    same((on(ws)[RNG + "1"], states(ws, "move")), (OLD, []), "put back once their network is")
 
 
 @test("undo that is refused or stops can be run again")
@@ -188,8 +202,11 @@ def unclear(ws):
         same(on(ws)[RNG + "5"], OLD, "stopped")
         same(runs(ws)[-1]["status"] if len(runs(ws)) == 1 else
              next(r["status"] for r in runs(ws) if r["run"] == run), "partial", "undoable")
-        call(ws, "clear", "--run", run)
+        call(ws, "clear", "--run", run, ok=False)
         same(on(ws), before, "restored")
+        assert "seen" in later_look(ws, run), "kept for a second look"
+        call(ws, "clear", "--run", run)
+        same(states(ws, "move"), [], "closed")
 
 
 @test("wrong targets are refused before any write")
@@ -257,23 +274,110 @@ def names(ws):
     assert "in pair site-pair" in niosx(ws, "move", "names")[1], "text"
 
 
-@test("the original command still works: dry run, move, set ranges that serve nothing")
+@test("1: a range on a third server is shown and holds its network, a lone range needs its network on the target")
+def third(ws):
+    setup(ws)
+    portal(ws, add={RNG + "7": pool(1, 1, PAIR, at=20), SUB + "4": subnet(4, PAIR)})
+    before = on(ws)
+    steps, last = call(ws, "plan", *LANDED)
+    same([(s["id"], s["state"]) for s in steps if s["step"] == "blocked"], [(SUB + "1", "fail"), (RNG + "5", "fail")],
+         "shown")
+    same((len(said(steps, "192.0.2.52-192.0.2.55 is on site-pair")), len(said(steps, "its network is on site-pair"))),
+         (1, 1), "why")
+    apply(ws)
+    same({i for i, h in on(ws).items() if h != before[i]}, {SUB + "2", RNG + "3"}, "only the whole one moved")
+    steps, last = call(ws, "plan", *LANDED, ok=False)
+    assert "check" not in last, "nothing left that can move"
+    setup(ws)
+    steps, last = call(ws, "plan", *LANDED, "--max", "1")
+    portal(ws, add={RNG + "7": pool(1, 1, PAIR, at=20)})
+    steps, last = call(ws, "plan", *LANDED, "--max", "1")
+    same([s["id"] for s in steps if s["step"] == "subnet"], [SUB + "2"], "--max goes on to the next one")
+
+
+@test("1: a network moved away during the run keeps its ranges where they are")
+def parent(ws):
+    setup(ws)
+    steps, run = apply(ws, "--from", "old-server", "--to", "new-server", "--subnet", "192.0.2.32/27", ok=False,
+                       STUB_PORTAL_EDIT=json.dumps({"after": "PATCH /api/ddi/v1/" + RNG + "1",
+                                                    "set": {SUB + "1": subnet(1, PAIR)}}))
+    same((on(ws)[RNG + "1"], on(ws)[RNG + "2"]), (NEW, OLD), "the next range was not written")
+    same(len(said(steps, "its network is not on new-server now")), 1, "said")
+
+
+@test("2: a change that was only being sent is never undone by itself, and closes after two looks a minute apart")
+def sending(ws):
+    setup(ws)
+    args = LANDED + ("--subnet", "192.0.2.64/27")
+    steps, run = apply(ws, *args, ok=False, STUB_PORTAL_FAIL="vanish" + FAIL + SUB + "2")
+    portal(ws, add={SUB + "2": subnet(2, NEW)})             # someone else, or a late answer: nobody can tell
+    steps, _ = call(ws, "clear", "--run", run, ok=False)
+    same((on(ws)[SUB + "2"], len(record(ws)["made"]), len(said(steps, "Look at it in the Portal"))), (NEW, 1, 1), "left")
+    portal(ws, add={SUB + "2": subnet(2)})
+    steps, _ = call(ws, "clear", "--run", run, ok=False)
+    same(len(said(steps, "Run clear again in a minute")), 1, "first look")
+    call(ws, "clear", "--run", run, ok=False)
+    same(len(record(ws)["made"]), 1, "a second look too soon does not close it")
+    later_look(ws, run)
+    call(ws, "clear", "--run", run)
+    same((record(ws)["status"], len(sent(ws, "PATCH"))), ("cleared", 1), "closed without another write")
+
+
+@test("4: a retried undo looks at the network again before it puts a range back")
+def retry(ws):
+    setup(ws)
+    _, run = apply(ws, *LANDED, "--subnet", "192.0.2.64/27")
+    call(ws, "clear", "--run", run, ok=False, STUB_PORTAL_FAIL="400" + FAIL + RNG + "3")
+    same([e["id"] for e in record(ws)["made"]], [RNG + "3"], "the range is left")
+    portal(ws, add={SUB + "2": subnet(2, PAIR)})
+    steps, _ = call(ws, "clear", "--run", run, ok=False)
+    same((on(ws)[RNG + "3"], len(record(ws)["made"]), states(ws, "move")[0][0]), (NEW, 1, "clearing"), "held, on record")
+
+
+@test("5: what someone changes or removes after it moved is not reported as moved")
+def verify(ws):
+    for gone in (subnet(1, PAIR), None):
+        setup(ws)
+        steps, _ = apply(ws, ok=False, STUB_PORTAL_EDIT=json.dumps({"after": "PATCH /api/ddi/v1/" + RNG + "5",
+                                                                    "set": {SUB + "1": gone}}))
+        same([s["id"] for s in steps if s["step"] == "verify"], [SUB + "1"], "named")
+
+
+@test("6: one CIDR in two IP spaces needs --space")
+def twins(ws):
+    setup(ws)
+    portal(ws, add={SUB + "9": subnet(1, space=OTHER), NEW: dict(name="new-server", type="uddi")})
+    args = LANDED + ("--subnet", "192.0.2.32/27")
+    steps, last = call(ws, "plan", *args, ok=False)
+    assert said(steps, "Lab, Branch", "--space"), steps
+    steps, _ = call(ws, "plan", *args, "--space", "Branch")
+    same([s["id"] for s in steps if s["step"] == "subnet"], [SUB + "9"], "one")
+
+
+@test("7: a list that changes while it is read gives no plan")
+def paging(ws):
+    for kind, change in (("range", {RNG + "0": pool(2, 2, at=20)}),         # one comes in before: the next page repeats one
+                         ("subnet", {SUB + "1": subnet(1, NEW)})):          # one leaves: the next page misses one
+        setup(ws)
+        steps, last = call(ws, "plan", *LANDED, ok=False, STUB_PAGE_CAP="1",
+                           STUB_PORTAL_EDIT=json.dumps({"after": "GET /api/ddi/v1/ipam/" + kind, "set": change}))
+        assert said(steps, "changed while it was read") and "check" not in last, (kind, steps)
+
+
+@test("8: the original command only shows, and points to ./niosx move")
 def original(ws):
     setup(ws)
     portal(ws, add={RNG + "7": pool(1, 1, None, at=20)})
     script = str(Path(__file__).resolve().parent.parent / "scripts" / "move_ha_group.py")
-
-    def go(*args):
+    move, fix = ("--old", "old-server", "--new", "new-server"), ("--fix-ranges", "--old", "old-server")
+    for args, code, words in ((move, 0, "DRY RUN complete"), (fix, 0, "DRY RUN complete"),
+                              (move + ("--apply",), 2, "./niosx move plan"), (fix + ("--apply",), 2, "./niosx move plan")):
         done = subprocess.run([sys.executable, script, *args], capture_output=True, text=True,
                               env=ws.env(dict(STUB_PORTAL="1")))
         no_key(ws, done.stdout + done.stderr)
-        same(done.returncode, 0, "exit, " + done.stdout + done.stderr)
-        return done.stdout
-    assert "DRY RUN complete" in go("--old", "old-server", "--new", "new-server"), "dry run"
+        said_it = words in done.stdout + done.stderr
+        same((done.returncode, said_it), (code, True), "%s: %s" % (args, done.stdout + done.stderr))
     same(sent(ws, "PATCH"), [], "no writes")
-    go("--fix-ranges", "--old", "old-server", "--apply", "--verify")
-    assert "Clean: nothing" in go("--old", "old-server", "--new", "new-server", "--apply", "--verify"), "verify"
-    same(set(on(ws).values()), {NEW, None}, "moved")
     assert Path(ws.dir, "runs", "move-report.csv").exists(), "the report is in the state folder"
 
 
