@@ -56,7 +56,7 @@ practice
 docker exec "$container" bash -ec 'mkdir /tmp/t; cp /app/terraform/*.tf /app/terraform/.terraform.lock.hcl /tmp/t; cd /tmp/t
   echo "{\"x-1\":{\"pool_id\":\"infra/pool/p1\",\"services\":[\"dns\"]}}" > hosts.json
   HOME=/tmp TF_VAR_infoblox_api_key=made-up TF_VAR_hosts_file=/tmp/t/hosts.json tofu plan -no-color | grep -q "1 to add"; rm -r /tmp/t
-  cd /data/practice/terraform; tofu state list'
+  until [ -f /data/practice/terraform/terraform.tfstate ]; do sleep .2; done; cd /data/practice/terraform; tofu state list'
 echo 'tofu and its provider work offline, read-only and as a normal user'
 check save
 docker logs "$container" > "$work/save.log" 2>&1
