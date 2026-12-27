@@ -131,12 +131,13 @@ class Hosts:
         return " ".join(dict.fromkeys(re.findall(r"SHA256:\S+", out)))
 
     def scan(self, address):
-        """The keys that answer at this address now: fingerprint to key. Shown or compared, never trusted by itself."""
+        """The key that answers at this address now: fingerprint to key. Shown or compared, never trusted by itself.
+        One kind of key is one connection: a newer SSH server shuts out an address that connects often without a login."""
         path = str(APP / "practice-bin") + os.pathsep + os.defpath if self.hub.practice else self.hub.env.get("PATH", os.defpath)
-        out = subprocess.run([shutil.which("ssh-keyscan", path=path) or "ssh-keyscan", "-T", "10", address], capture_output=True, text=True).stdout
-        found = re.findall(r"^\S+ ((?:ssh|ecdsa)-\S+) ([A-Za-z0-9+/=]+)$", out, re.M)
+        out = subprocess.run([shutil.which("ssh-keyscan", path=path) or "ssh-keyscan", "-T", "10", "-t", "ed25519", address], capture_output=True, text=True).stdout
+        found = re.findall(r"^\S+ (ssh-ed25519) ([A-Za-z0-9+/=]+)$", out, re.M)
         return {"SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(key)).digest()).decode().rstrip("="): kind + " " + key
-                for kind, key in sorted(found, key=lambda pair: pair[0] != "ssh-ed25519") if len(key) % 4 == 0}
+                for kind, key in found if len(key) % 4 == 0}
 
     def pin(self, address, key):
         """Know this address by this key only. What is known of other addresses stays."""

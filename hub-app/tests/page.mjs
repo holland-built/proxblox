@@ -61,8 +61,8 @@ try {
     throw error
 } finally {
     await browser.close()
-    server.kill()
-    rmSync(data, {recursive: true, force: true})
+    await new Promise(resolve => { server.once('exit', resolve); server.kill() })
+    rmSync(data, {recursive: true, force: true, maxRetries: 9, retryDelay: 200}) // a script it started may still write
 }
 
 // The real server answers, and one reply is changed on its way to the page.
