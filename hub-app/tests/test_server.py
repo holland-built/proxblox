@@ -150,6 +150,195 @@ class Server(unittest.TestCase):
             self.assertIsNone(server.plain(json.dumps(bad)))
 
 
+SETTINGS = dict(proxmox="pve.example.com", user="root", pool="local-zfs", bridge="vmbr0")
+VM = "name: alex-205\nnet0: virtio=02:00:5E:00:53:CD,bridge=vmbr0\nscsi0: local-zfs:vm-205-disk-0,size=64G\n" \
+     "ide2: local:iso/seed-niosx-205.iso,media=cdrom\n"
+
+
+class Hosts(unittest.TestCase):
+    """The host jobs with the real scripts. Only Proxmox, the Portal and tofu are stubs, and the keys are made up."""
+    practice = False
+    request = Server.request
+
+    def setUp(self):
+        Server.setUp(self)
+        self.key.write_text("made-up-portal-key")
+        self.key.with_name("proxmox-key").write_text("made-up-ssh-key")
+        self.key.with_name("join-token").write_text("made-up-token.ibjt")
+        self.http.hosts.pause = .1
+        self.request("owner", dict(owner="alex"))
+
+    def wait(self, *states):
+        for _ in range(600):
+            job = self.request("/api/hosts")["jobs"][-1]
+            if job["state"] in states:
+                return job
+            time.sleep(.05)
+        self.fail("Still " + str(job))
+
+    def ready(self, **env):
+        self.http.env.update({k: v for k, v in env.items()})
+        return self.request("host-settings", SETTINGS)
+
+    def test_settings(self):
+        self.assertFalse(self.request("/api/hosts")["setup"]["ready"])
+        self.assertEqual(self.request("/api/host-list")["hosts"], [])
+        self.assertIn("settings first", self.request("host-build", dict(services=["dns"]), 400)["error"])
+        for change, name in ((dict(proxmox="a b"), "proxmox"), (dict(proxmox="-oProxyCommand=x"), "proxmox"), (dict(user="root;id"), "user"),
+                             (dict(pool="$(id)"), "pool"), (dict(bridge="vmbr0\nIMG=x"), "bridge"), (dict(bridge=None), "bridge")):
+            self.assertEqual(self.request("host-settings", dict(SETTINGS, **change), 400)["field"], name)
+        self.ready()
+        self.assertEqual(self.http.settings(), dict(OWNER="alex", PVE="root@pve.example.com", POOL="local-zfs", BRIDGE="vmbr0", IMG="proxmox:auto"))
+        self.assertTrue(self.request("/api/hosts")["setup"]["ready"])
+        self.http.hosts.token.unlink()
+        setup = self.request("/api/hosts")["setup"]
+        self.assertFalse(setup["ready"])
+        self.assertEqual(setup["missing"], [server.hosts.NO_TOKEN])
+        self.assertIn("join token", self.request("host-build", dict(services=["dns"]), 400)["error"])
+        self.request("host-settings", SETTINGS, 403, {"Sec-Fetch-Site": "cross-site", "Content-Type": "application/json"})
+
+    def test_trust(self):
+        self.http.hosts.known.write_text("old")
+        self.ready()
+        self.assertTrue(self.http.hosts.known.exists())
+        self.request("host-settings", dict(SETTINGS, trust=True))
+        self.assertFalse(self.http.hosts.known.exists())
+
+    def test_unreachable(self):
+        self.assertIn("Cannot reach Proxmox", self.ready(STUB_SSH_FAIL="1")["problem"])
+        listed = self.request("/api/host-list")
+        self.assertEqual(listed["hosts"], [])
+        self.assertIn("Cannot reach Proxmox", listed["problem"])
+
+    def test_what_is_refused(self):
+        self.ready()
+        for change, name in ((dict(services=[]), "services"), (dict(services=["bad"]), "services"), (dict(services="dns"), "services"),
+                             (dict(services=["dns", "discovery"]), "services"), (dict(name="bob-1"), "name"), (dict(name="alex-"), "name"),
+                             (dict(name="alex-a b"), "name"), (dict(cores="2"), "cores"), (dict(memory="1"), "memory"), (dict(disk="63"), "disk"),
+                             (dict(disk="64;id"), "disk")):
+            with self.subTest(change=change):
+                self.assertEqual(self.request("host-build", dict(dict(services=["dns"]), **change), 400)["field"], name)
+        self.assertEqual(self.request("/api/hosts")["jobs"], [])
+        for vmid in ("205;id", "1", None, "999"):
+            self.request("host-remove", dict(vmid=vmid), 400)
+            self.request("host-start", dict(vmid=vmid), 400)
+        self.request("host-remove", dict(vmid="205", confirm="guess"), 400)
+        self.request("host-again", dict(id="nope"), 400)
+
+    def test_a_build_and_its_secrets(self):
+        capture = self.root / "capture"
+        self.ready(STUB_QM_CONFIG_AFTER_CREATE=VM, STUB_CAPTURE=str(capture))
+        Path(os.environ["STUB_LOG"]).unlink()       # the stub calls the machine made once a script has run
+        self.request("host-build", dict(services=["dns", "dhcp"], name="alex-dc1", cores="4", memory="8", disk="100"))
+        for _ in range(400):
+            job = self.request("/api/hosts")["jobs"][-1]
+            if job["vmid"] and (self.root / "pending" / "205.json").exists():
+                break
+            time.sleep(.05)
+        self.assertEqual((job["vmid"], job["name"]), ("205", "alex-dc1"), job)
+        script = capture.read_text()
+        for text in ('--name "alex-dc1"', "--cores 4", "--memory 8192", "100G", "NIOS-X_test.qcow2"):
+            self.assertIn(text, script)
+        self.assertNotRegex(script, r"(?i)smbios|serial=|--uuid", "a serial number was set")
+        self.request("owner", dict(owner="bob"), 400)
+        log = Path(os.environ["STUB_LOG"]).read_text()
+        self.assertNotIn("RSYNC", log)
+        self.assertEqual(self.http.hosts.private.stat().st_mode & 0o777, 0o700)
+        for name in ("proxmox-key", "secrets.tfvars"):
+            self.assertEqual((self.http.hosts.private / name).stat().st_mode & 0o777, 0o600)
+        answers = json.dumps([self.request("/api/hosts"), self.request("/api/host-list"), self.request("/api/state")])
+        kept = "".join(p.read_text(errors="replace") for p in self.root.rglob("*") if p.is_file() and p != capture)
+        for secret in ("made-up-portal-key", "made-up-ssh-key", "made-up-token"):
+            self.assertNotIn(secret, answers)
+            self.assertNotIn(secret, kept)
+            self.assertNotIn(secret, log)
+
+    def test_a_build_that_stops(self):
+        self.ready(STUB_IMAGE="")
+        self.request("host-build", dict(services=["dns"]))
+        job = self.wait("failed")
+        self.assertIn("server image is not on Proxmox", job["text"])
+        self.assertEqual(job["vmid"], "", "a number was used up")
+        self.http.env.pop("STUB_IMAGE")
+        self.request("host-again", dict(id=job["id"]))
+        self.assertNotIn("image", self.wait("failed", "running")["text"])
+        self.http.hosts.closed = True
+
+    def test_plain_words(self):
+        for output, want in (("@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.", "installed again"),
+                             ("root@pve: Permission denied (publickey).", "refused the key"), ("sudo: a password is required", "sudo without"),
+                             ("ssh: connect to host pve port 22: Operation timed out", "Cannot reach Proxmox"),
+                             ("!! 'x' already exists in this shared tenant", "already taken"), ("something else", "unexpectedly")):
+            self.assertIn(want, server.hosts.explain(output))
+
+
+class PracticeHosts(unittest.TestCase):
+    practice = True
+    request = Server.request
+    wait = Hosts.wait
+
+    def setUp(self):
+        pause = patch.dict(os.environ, PROXBLOX_PRACTICE_PAUSE=".3")
+        pause.start()
+        self.addCleanup(pause.stop)
+        Server.setUp(self)
+        self.request("owner", dict(owner="alex"))
+
+    def names(self):
+        return {h["name"]: h for h in self.request("/api/host-list")["hosts"]}
+
+    def test_whole_life(self):
+        self.assertEqual(list(self.names()), ["alex-254", "alex-253", "alex-251"])
+        self.assertEqual(len(self.request("/api/hosts")["services"]), 11)
+        self.request("host-build", dict(services=["discovery"]))
+        self.request("host-build", dict(services=["ntp", "dns"], name="alex-branch"))
+        self.assertEqual([j["state"] for j in self.request("/api/hosts")["jobs"]][1], "queued")
+        self.request("host-build", dict(services=["dns"], name="alex-branch"), 400)
+        self.request("owner", dict(owner="bob"), 400)
+        self.request("host-settings", SETTINGS, 400)
+        self.wait("done", "failed")
+        jobs = self.request("/api/hosts")["jobs"]
+        self.assertEqual([(j["state"], j["name"], j["vmid"]) for j in jobs], [("done", "alex-255", "255"), ("done", "alex-branch", "256")])
+        for job in jobs:
+            self.assertEqual(len(job["times"]), 5)
+            self.assertTrue(all(end >= start for start, end in job["times"]))
+        now = self.names()
+        self.assertEqual((now["alex-255"]["services"], now["alex-branch"]["services"]), (["discovery"], ["dns", "ntp"]))
+        self.assertEqual(now["alex-251"]["services"], ["dns"], "another host's services changed")
+
+        plan = self.request("host-remove", dict(vmid="254"))
+        self.assertEqual((plan["name"], plan["machine"], plan["services"], plan["dhcp"]), ("alex-254", True, ["DHCP"], True))
+        self.assertIn("alex-254", self.names())
+        self.request("host-remove", dict(vmid="253", confirm=plan["confirm"]), 400)
+        self.request("host-remove", dict(vmid="254", confirm=plan["confirm"]), 400)       # one use, even a wrong one
+        plan = self.request("host-remove", dict(vmid="254"))
+        self.request("host-remove", dict(vmid="254", confirm=plan["confirm"]))
+        self.assertEqual(self.wait("done", "failed")["state"], "done")
+        self.assertEqual(set(self.names()), set(now) - {"alex-254"})
+        self.assertFalse(Path(os.environ["STUB_LOG"]).exists(), "Practice used a real tool")
+
+    def test_restart_in_the_middle(self):
+        """The app stops while a host is being built. The next start finishes that same machine."""
+        for stop_at in (1, 3):
+            self.request("host-build", dict(services=["dns"]))
+            for _ in range(600):
+                job = self.request("/api/hosts")["jobs"][-1]
+                if len(job["times"]) >= stop_at and job["vmid"]:
+                    break
+                time.sleep(.02)
+            self.http.shutdown()
+            self.http.server_close()
+            self.assertIn(json.loads((self.root / "practice" / "jobs.json").read_text())[-1]["state"], ("running",))
+            self.http = server.serve(("127.0.0.1", 0), self.root, self.key)
+            threading.Thread(target=self.http.serve_forever, args=(.02,), daemon=True).start()
+            self.addCleanup(self.http.server_close)
+            self.addCleanup(self.http.shutdown)
+            done = self.wait("done", "failed")
+            self.assertEqual((done["state"], done["vmid"]), ("done", job["vmid"]), done)
+            self.assertEqual(len(done["times"]), 5)
+        self.assertEqual([n for n in self.names() if n > "alex-254"], ["alex-256", "alex-255"])
+
+
 class Practice(unittest.TestCase):
     practice = True
     setUp = Server.setUp

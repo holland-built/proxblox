@@ -89,6 +89,7 @@ HINTS = dict(name="Use letters, digits, dots or hyphens, without spaces.", owner
              where="Give the full name, such as example.com or the IP space.", space="Give the name of an IP space.",
              address="Give the first address and size, such as 192.0.2.0/24.", value="Check this value.",
              range="Give the first and last address, such as 192.0.2.10-192.0.2.40.",
+             proxmox="Use a name or an IP address, without spaces.",
              user="Use the login name on Proxmox, such as root.", pool="Give the storage's name, such as local-zfs.",
              bridge="Give the bridge's name, such as vmbr0.",
              under="Use the first address and size, such as 192.0.2.0/24.",
@@ -340,7 +341,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if self.command != "HEAD":
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except ConnectionError:
+                pass            # the page was closed while the answer was made
 
     def error(self, status, message, name=""):
         self.reply(status, dict({"error": message}, **({"field": name} if name else {})))
@@ -427,7 +431,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.error(400, "Use your own initials or login, starting and ending with a letter or digit.")
                 if hub.owner() not in ("", owner) and not hub.hosts.rename():
                     return self.error(400, "Remove your hosts first. Your name is part of each one.")
-                hub.save_settings(OWNER=owner)
+                hub.save_settings(OWNER=owner, **({} if hub.settings().get("PVE") or not hub.practice else hosts.PRACTICE))
                 return self.reply(200, dict(owner=owner))
             if action == "files":
                 if body:

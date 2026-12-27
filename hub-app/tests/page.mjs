@@ -1,16 +1,16 @@
-// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed]
+// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed|host|hostkeys|hostfaults]
 // The page on its own practice server: one whole call, what goes wrong, or several demos. Without arguments, all of them, 4 at a time.
 import assert from 'node:assert/strict'
 import {execFile, spawn} from 'node:child_process'
 import {existsSync, mkdtempSync, readdirSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
-import {hands, playwright, wholeCall} from './call.mjs'
+import {begin, hands, playwright, wholeCall, wholeHost} from './call.mjs'
 
 const [, self, engine, width, how] = process.argv
 if (!engine) {
     const jobs = ['webkit', 'chromium'].flatMap(engine => [1440, 1280, 390, 320].flatMap(width =>
-        ({1440: ['mouse', 'keyboard', 'faults', 'mixed'], 390: ['mouse', 'keyboard', 'faults']}[width] || ['mouse']).map(how => [engine, width, how])))
+        ({1440: ['mouse', 'keyboard', 'faults', 'mixed', 'host', 'hostkeys', 'hostfaults'], 390: ['mouse', 'keyboard', 'faults', 'host', 'hostkeys', 'hostfaults'], 320: ['mouse', 'host']}[width] || ['mouse']).map(how => [engine, width, how])))
     let failed = 0
     await Promise.all([1, 2, 3, 4].map(async () => {
         while (jobs.length) {
@@ -34,7 +34,7 @@ sys.path.insert(0, sys.argv[1])
 import server
 http = server.serve(("127.0.0.1", 0), Path(sys.argv[2]))
 print(http.server_address[1], flush=True)
-http.serve_forever()`, app, data], {env: {...process.env, HUB_DEMO: '1'}, stdio: ['ignore', 'pipe', 'inherit']})
+http.serve_forever()`, app, data], {env: {...process.env, HUB_DEMO: '1', PROXBLOX_PRACTICE_PAUSE: '.5'}, stdio: ['ignore', 'pipe', 'inherit']})
 const url = 'http://127.0.0.1:' + String(await new Promise(resolve => server.stdout.once('data', resolve))).trim() + '/'
 
 const options = {}
@@ -46,14 +46,15 @@ if (engine === 'webkit' && !existsSync(playwright.webkit.executablePath())) {
 const browser = await playwright[engine].launch(options)
 const page = await browser.newPage({viewport: {width: +width, height: +width > 1000 ? 900 : 844}, reducedMotion: 'reduce'})
 try {
-    const hand = hands(page, how === 'keyboard')
+    const hand = hands(page, how === 'keyboard' || how === 'hostkeys')
     await page.goto(url)
-    const more = {faults, mixed}[how]
-    if (more) {
-        await hand.fill('Your initials', 'sample')
-        await page.keyboard.press('Tab')
-        await page.locator('option[value="sample-251"]').waitFor({state: 'attached'})
-        await more({...hand, open: async () => { await page.goto('about:blank'); await page.goto(url); await hand.idle() }})
+    await begin(hand)
+    const open = page_ => async () => { await page.goto('about:blank'); await page.goto(url + page_); await hand.idle() }
+    if (how === 'hostfaults') await hostFaults({...hand, open: open('')})
+    else if (how.startsWith('host')) await wholeHost(hand)
+    else if (how === 'faults' || how === 'mixed') {
+        await open('#/demos')()
+        await {faults, mixed}[how]({...hand, open: open('#/demos')})
     } else await wholeCall(hand)
 } catch (error) {
     console.log(await page.locator('body').innerText())
@@ -168,7 +169,7 @@ async function faults({page, calls, see, check, press, go, fill, heading, agree,
     await go(/^Your initials/)
     await fill('Initials', 'other')
     await press('Save')
-    await heading('Prepare a customer demo')
+    await heading('Build a host')
     await check()
 }
 
@@ -246,4 +247,72 @@ async function mixed({page, see, press, go, fill, heading, agree, idle, open}) {
     await press(/^Undo: A record alone/)
     await press('Undo')
     await see('Nothing to undo. Nothing you made here is left.')
+}
+
+// What a real Proxmox can do to a person: not there yet, no answer, a build that stops, a machine that is gone.
+async function hostFaults({page, calls, see, check, press, go, heading, open}) {
+    const answer = async (path, change, act) => {
+        const route = '**/api/' + path
+        await page.route(route, async route => {
+            const real = await route.fetch()
+            await route.fulfill({response: real, body: JSON.stringify(change(await real.json()))})
+        })
+        try { await open(); await act() } finally { await page.unroute(route) }
+    }
+    const setup = change => body => ({...body, setup: {...body.setup, ...change}})
+    await answer('hosts', setup({ready: false, address: '', missing: ['Save the join token.']}), async () => {
+        await see(/^Proxmox is not set up yet/)
+        await see('Save the join token.')
+        assert.equal(await page.getByRole('button', {name: 'Build host'}).count(), 0)
+        await check()
+        await go('Set up Proxmox')
+        await heading('Proxmox settings')
+        await check()
+        await page.goBack()
+        await go('Build a demo')
+        await heading('Prepare a customer demo')
+    })
+    await answer('hosts', setup({fingerprint: 'SHA256:sample'}), async () => {
+        await go('Proxmox settings')
+        await page.getByLabel('Proxmox was installed again').click()
+        await press('Save and check')
+        await see(/^Saved/)
+        assert.equal(calls.findLast(call => call.path === '/api/host-settings').trust, true)
+    })
+    await answer('host-settings', body => ({...body, problem: 'Cannot reach Proxmox. Check its address and your VPN.'}), async () => {
+        await go('Proxmox settings')
+        await press('Save and check')
+        await see(/^Saved, but hosts cannot be built yet\. Cannot reach Proxmox/)
+        await check()
+    })
+    await answer('host-list', () => ({hosts: [], next: '', problem: 'Cannot reach Proxmox. Check its address and your VPN.'}), async () => {
+        await see(/^Cannot reach Proxmox/)
+        assert.equal(await page.getByText('You have no hosts yet.').count(), 0)
+        await check()
+    })
+    await answer('host-list', body => ({...body, hosts: [{vmid: '', name: 'sample-9', on: true, state: 'online', ip: '192.0.2.9', services: [], built: false},
+        {vmid: '260', name: 'sample-other', on: true, state: '', ip: '', services: [], built: false}]}), async () => {
+        await see('Not on Proxmox')
+        await see('The Portal does not see it')
+        assert.equal(await page.getByRole('button', {name: /^(Remove|Turn on)/}).count(), 0, 'nothing to press on a machine Proxblox did not build')
+        await check()
+    })
+    const job = {id: 'a1', kind: 'build', state: 'failed', vmid: '254', name: 'sample-254', services: ['dns'], text: 'Proxmox has no room left on that storage.', asked: 1, ended: 2}
+    await answer('hosts', body => ({...body, jobs: [{...job, times: [[1, 13], [13, 0]]}]}), async () => {
+        await heading('sample-254 is not finished')
+        await see('Proxmox has no room left on that storage.')
+        assert.equal(await page.locator('.steps .stopped').innerText(), 'Copy the disk')
+        await check()
+        await press('Try again: sample-254')
+        await see('That job is no longer in the list.')
+        await press('Remove: sample-254')
+        await heading('Remove sample-254?')
+    })
+    await answer('hosts', body => ({...body, jobs: [{...job, state: 'running', text: '', times: [[body.now - 900, body.now - 880], [body.now - 880, body.now - 800], [body.now - 800, 0]]},
+        {...job, id: 'a2', state: 'queued', name: '', vmid: '', text: '', times: []}]}), async () => {
+        await see('13 min so far')
+        await see(/^This step takes longer than usual/)
+        await heading('A new host waits for its turn')
+        await check()
+    })
 }

@@ -1,8 +1,8 @@
 schema: 1
 id: proxblox
 title: Proxblox
-purpose: Prepare a customer demo, change things live and undo it all
-version: 1.3.1
+purpose: Build a host on Proxmox, prepare a customer demo, change things live and undo it all
+version: 1.4.0
 upgrades_from: 1.0.0
 port: 8080
 health: /healthz
@@ -15,7 +15,16 @@ keys:
     label: Infoblox Portal key
     path: /run/secrets/portal-key
     needed_for: Live data
+  - id: proxmox-key
+    label: Private SSH key for Proxmox
+    path: /run/secrets/proxmox-key
+    needed_for: Building hosts
+  - id: join-token
+    label: Infoblox join token
+    path: /run/secrets/join-token
+    needed_for: Building hosts
 outbound:
   - csp.infoblox.com:443
   - "selected NIOS-X server:53/udp"
+  - "your Proxmox server:22"
 demo: true

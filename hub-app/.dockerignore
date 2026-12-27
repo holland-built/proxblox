@@ -1,6 +1,14 @@
 **
 !niosx
+!scripts/deploy-niosx.sh
+!scripts/check-niosx.sh
+!scripts/teardown-niosx.sh
+!scripts/list-niosx.sh
+!scripts/probe-niosx.sh
+!scripts/add-services.sh
 !scripts/lib.sh
+!terraform/*.tf
+!terraform/.terraform.lock.hcl
 !scripts/demo-niosx.py
 !scripts/change-niosx.py
 !scripts/site_network.py
@@ -12,6 +20,10 @@
 !scripts/portal.py
 !hub-app/server.py
 !hub-app/practice.py
+!hub-app/hosts.py
+!hub-app/practice_host.py
+!hub-app/bin/ssh
+!hub-app/practice-bin/*
 !hub-app/icon.svg
 !hub-app/web/index.html
 !hub-app/web/app.js

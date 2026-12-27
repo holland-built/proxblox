@@ -32,7 +32,7 @@ export function hands(page, keyboard = false) {
             if (/\.\/niosx|--[a-z]|undefined|\[object|NaN/.test(document.body.innerText)) wrong.push('Words for a programmer: ' + document.body.innerText)
             for (const node of document.querySelectorAll('a, button, input, select, textarea, summary')) {
                 if (!node.checkVisibility() || node.matches('.skip')) continue
-                const {height, width, right} = node.getBoundingClientRect()
+                const {height, width, right} = (node.type === 'checkbox' ? node.labels[0] : node).getBoundingClientRect() // the words count as the box
                 if (width < 44 || height < 44) wrong.push('Too small: ' + node.outerHTML)
                 if (right > innerWidth + 1) wrong.push('Cut off: ' + node.outerHTML)
                 if (node.matches('input, select, textarea') && !node.labels.length) wrong.push('No label: ' + node.name)
@@ -40,13 +40,13 @@ export function hands(page, keyboard = false) {
             return wrong
         }), [])
     }
-    async function use(locator) {
+    async function use(locator, key = 'Enter') {
         await locator.waitFor()
         if (!keyboard) return locator.click()
         for (let n = 0; n < 90; n++) {
             if (await locator.evaluate(node => node === document.activeElement)) {
                 assert(await locator.evaluate(node => getComputedStyle(node).outlineStyle !== 'none'), 'No focus ring')
-                return page.keyboard.press('Enter')
+                return page.keyboard.press(key)
             }
             await page.keyboard.press(back)
         }
@@ -61,6 +61,7 @@ export function hands(page, keyboard = false) {
         await field.fill(value)
         assert.equal(await field.inputValue(), value)
     }
+    const tick = name => use(page.getByLabel(name, {exact: true}), 'Space')
     const heading = name => page.getByRole('heading', {name, exact: true}).waitFor()
     // See the plan, read it, do it.
     async function agree(action, expected) {
@@ -69,16 +70,23 @@ export function hands(page, keyboard = false) {
         if (expected) await see(expected)
         await press(action)
     }
-    return {page, errors, calls, idle, see, check, press, go, fill, heading, agree}
+    return {page, errors, calls, idle, see, check, press, go, fill, tick, use, heading, agree}
+}
+
+// The first screen of a new installation, then the front page.
+export async function begin({page, press, fill, heading}) {
+    await heading('Your initials')
+    assert.equal(await page.locator('header nav a[data-off]').count(), 4)
+    await fill('Initials', 'sample')
+    await press('Save')
+    await heading('Build a host')
 }
 
 export async function wholeCall(hand, {picture} = {}) {
     const {page, calls, see, check, press, go, fill, heading, agree, idle} = hand
     const steps = async n => { await idle(); assert.equal(await page.locator('.walk .number').count(), n) }
+    await go('Demos')
     await heading('Prepare a customer demo')
-    assert.equal(await page.locator('header nav a[data-off]').count(), 3)
-    await fill('Your initials', 'sample')
-    await page.keyboard.press('Tab')
     await page.locator('option[value="sample-251"]').waitFor({state: 'attached'})
     assert.equal(await page.getByLabel('Lab server').inputValue(), 'sample-251', 'the first usable server is picked')
     assert.equal(await page.locator('option[value="sample-253"]').evaluate(node => node.disabled), true)
@@ -205,5 +213,94 @@ export async function wholeCall(hand, {picture} = {}) {
     await heading('Nothing of yours is left for acme-bank')
     await go('Undo')
     await see('Nothing to undo. Nothing you made here is left.')
+    await check()
+}
+
+// Build a host, look at it, put a demo on it, and remove it. The real scripts run against practice's Proxmox.
+export async function wholeHost(hand, {picture} = {}) {
+    const {page, calls, idle, see, check, press, go, fill, tick, use, heading, agree} = hand
+    const row = name => page.locator('tbody tr', {hasText: name})
+    const slow = {timeout: 60000}
+    await row('sample-254').waitFor(slow)
+    await idle()
+    assert.equal(await page.locator('header nav a').first().innerText(), 'Hosts')
+    assert.deepEqual(await page.getByRole('checkbox').evaluateAll(nodes => nodes.map(node => node.value + node.checked)),
+        ['dnstrue', 'dhcptrue', ...['ntp', 'anycast', 'dgw', 'cdc', 'msad', 'dfp', 'orpheus', 'authn', 'discovery'].map(id => id + 'false')])
+    assert.equal(await page.getByLabel('Name', {exact: true}).inputValue(), 'sample-255')
+    assert.equal(await row('sample-250').count() + await row('sample-west-252').count(), 0, 'only hosts of this person, in this Proxmox')
+
+    // What cannot be built says why, next to what to change.
+    await tick('Network Discovery')
+    await see(/^Network Discovery needs a host of its own/)
+    await press('Build host')
+    await see(/^Network Discovery needs a host of its own/)
+    await tick('Network Discovery')
+    assert.equal(await page.locator('#wrong').count(), 0)
+    await fill('Name', 'other-1')
+    await press('Build host')
+    await see(/^Start the name with sample-/)
+    await fill('Name', 'sample-lab')
+    await see('To put a demo on it later, end the name with a number, such as sample-255.')
+    await fill('Name', 'other-1')
+    await press('Build host')
+    await idle()
+    assert.equal(await page.evaluate(() => document.activeElement.name), 'name')
+    await fill('Name', 'sample-255')
+    await use(page.locator('.size summary'))
+    await fill('Memory in GB', '2')
+    await press('Build host')
+    await see('Use 4 to 256 GB of memory.')
+    await fill('Memory in GB', '8')
+    await see('3 processors, 8 GB memory, 64 GB disk')
+    await tick('Data Connector')
+    await press('Build host')
+    await heading('sample-255 is being built')
+    assert.deepEqual([calls.at(-1).services, calls.at(-1).memory], [['dns', 'dhcp', 'cdc'], '8'])
+    await page.locator('.steps .now', {hasText: 'Join the Infoblox Portal'}).waitFor(slow)
+    await see(/You can close this page\.$/)
+    await see('Start DNS, DHCP and Data Connector')
+    await check()
+    if (picture) await page.screenshot({path: picture, fullPage: true})
+    await page.reload() // The page closes. The build goes on.
+    await see('sample-255 is ready.')
+    await row('sample-255').getByText('DNS, DHCP, Data Connector').waitFor(slow)
+
+    await press('Turn on: sample-253')
+    await see('sample-253 is on.')
+    await page.getByRole('button', {name: 'Turn on: sample-253'}).waitFor({state: 'detached', ...slow})
+    await press('Build a demo: sample-255')
+    await heading('Prepare a customer demo')
+    await idle()
+    assert.equal(await page.getByLabel('Lab server').inputValue(), 'sample-255')
+    await fill('Customer or call name', 'Acme')
+    await agree('Build demo')
+    await see('Ready to show.')
+    await press('Ask it now')
+    await see(/sample-255 answered/)
+
+    await go('Hosts')
+    await row('sample-255').getByText('acme', {exact: true}).waitFor(slow)
+    await press('Remove: sample-255')
+    await heading('Remove sample-255?')
+    await see('Its services: DNS, DHCP and Data Connector')
+    await see(/^It runs DHCP/)
+    await see(/^Your demo acme asks this host/)
+    await press('Cancel')
+    await heading('Build a host')
+    await row('sample-255').waitFor(slow)
+    await press('Remove: sample-255')
+    await press('Remove host')
+    await see('sample-255 is removed.')
+    await row('sample-255').waitFor({state: 'detached', ...slow})
+    assert.equal(await page.getByLabel('Name', {exact: true}).inputValue(), 'sample-256', 'a number is never used twice')
+
+    await go('Proxmox settings')
+    await fill('Proxmox address', 'bad address')
+    await press('Save and check')
+    await see('Use a name or an IP address, without spaces.')
+    await fill('Proxmox address', 'pve.example.com')
+    await press('Save and check')
+    await see('Saved. Proxmox answers and is ready.')
+    await see('pve.example.com')
     await check()
 }

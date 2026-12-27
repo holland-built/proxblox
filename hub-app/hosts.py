@@ -6,6 +6,7 @@ APP = Path(__file__).resolve().parent
 ROOT = APP.parent
 SERVICES = dict(dns="DNS", dhcp="DHCP", ntp="NTP", anycast="Anycast", dgw="DGW", cdc="Data Connector", msad="MS AD Sync",
                 dfp="DNS Forwarding Proxy", orpheus="NIOS Grid Connector", authn="Access Authentication", discovery="Network Discovery")
+PRACTICE = dict(PVE="root@pve-lab", POOL="local-zfs", BRIDGE="vmbr0", IMG="proxmox:auto")
 USUAL = [15, 60, 150, 5, 60]        # seconds per step, until a build here has shown the real ones
 WAIT = 30 * 60                      # how long a new machine may take to reach the Portal
 NO_KEY = "Save the private SSH key for Proxmox in a file named .proxblox-proxmox-key in your home folder, then open Holland Hub again."
@@ -16,6 +17,8 @@ UNEXPECTED = "Proxblox stopped unexpectedly. Look at Your hosts before you try a
 EXPLAIN = [(re.compile(pattern), text) for pattern, text in (
     (r"IDENTIFICATION HAS CHANGED|Host key verification failed",
      "This is not the Proxmox that Proxblox knows. If you installed it again, tick “Proxmox was installed again” in Proxmox settings and save."),
+    (r"passphrase|Load key|error in libcrypto|invalid format",
+     "The SSH key file cannot be used. Save the private half of a key without a passphrase."),
     (r"Permission denied", "Proxmox refused the key. Put its public half in the login's authorized keys on Proxmox."),
     (r"sudo: ", "The Proxmox login must be able to use sudo without a password."),
     (r"[Cc]ould not resolve|timed out during|Connection (timed out|refused|closed|reset)|No route to host|Operation timed out|cannot ssh to|unreachable",
@@ -116,7 +119,7 @@ class Hosts:
 
     def save_settings(self, body, field):
         """Save what was typed, then ask Proxmox whether it is enough."""
-        address = field(body, "address", r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
+        address = field(body, "proxmox", r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
         user = field(body, "user", r"[a-z_][a-z0-9_-]{0,31}")
         pool = field(body, "pool", r"[A-Za-z][A-Za-z0-9_.-]{0,62}")
         bridge = field(body, "bridge", r"[A-Za-z][A-Za-z0-9_.-]{0,14}")
@@ -127,13 +130,15 @@ class Hosts:
             self.known.unlink(missing_ok=True)
         with self.lock:
             self.last = None
-        setup = self.setup()
-        return dict(setup, problem="" if setup["missing"] else self.probe())
+        problem = "" if self.setup()["missing"] else self.probe()
+        return dict(self.setup(), problem=problem)
 
     def probe(self):
         code, output = self.run([str(ROOT / "scripts" / "probe-niosx.sh")])
         if code == 0:
             return ""
+        if code == 255:         # ssh itself failed
+            return explain(output, "Cannot reach Proxmox. Check its address and your VPN.")
         return " ".join(dict.fromkeys(explain(line, "") for line in output.splitlines())).strip() or "Proxmox did not answer as expected."
 
     # ---- running the scripts ----
@@ -193,7 +198,8 @@ class Hosts:
 
     def read(self):
         code, output = self.run(["list"])
-        owner = self.hub.owner() + "-"
+        # One part after the prefix. With two, it can belong to somebody whose prefix is longer: alex-west-252.
+        mine = re.compile(re.escape(self.hub.owner()) + "-[A-Za-z0-9]+")
         parts = re.split(r"^== (.+?) ==$", output, flags=re.M)
         parts = {name.split(" ")[0]: text for name, text in zip(parts[1::2], parts[2::2])}
         machines, portal = parts.get("Proxmox", ""), parts.get("Infoblox", "")
@@ -202,13 +208,13 @@ class Hosts:
         rows = {}
         for line in portal.splitlines():
             match = re.fullmatch(r"  (\S+)\s+(\S+)\s+(\S+)\s+(\S+)", line)
-            if match and match[1].startswith(owner):
+            if match and mine.fullmatch(match[1]):
                 services = [s for s in match[4].split(",") if s in SERVICES]
                 rows[match[1]] = dict(vmid="", name=match[1], on=match[3] == "online", state=match[3],
                                       ip=match[2] if match[2] != "?" else "", services=sorted(services, key=list(SERVICES).index))
         for line in machines.splitlines():
             match = re.match(r"  (\d+)\s+(\S+)\s+([0-9a-f:]{17})\s+(\w+)(.*)", line)
-            if match and match[2].startswith(owner):
+            if match and mine.fullmatch(match[2]):
                 row = rows.setdefault(match[2], dict(name=match[2], state="", ip="", services=[]))
                 row.update(vmid=match[1], on=match[4] == "running", built="no join seed" not in match[5])
         after = re.search(r"next VMID: (\d+)", machines)
@@ -299,8 +305,8 @@ class Hosts:
         if "discovery" in services and len(set(services)) > 1:
             raise Refused("Network Discovery needs a host of its own. Untick it, or untick the others.", "services")
         name = field(body, "name", r"[A-Za-z0-9-]{1,63}", True)
-        if name and not re.fullmatch(re.escape(owner) + r"-[A-Za-z0-9-]*[A-Za-z0-9]", name):
-            raise Refused("Start the name with %s- and end it with a letter or digit." % owner, "name")
+        if name and not re.fullmatch(re.escape(owner) + r"-[A-Za-z0-9]+", name):
+            raise Refused("Start the name with %s- and then use only letters and digits." % owner, "name")
         if name and any(job.get("name") == name for job in self.active()):
             raise Refused("A host with that name is being built already.", "name")
         size = {}
@@ -360,7 +366,7 @@ class Hosts:
         confirm = secrets.token_urlsafe(18)
         self.held = confirm, vmid, portal[1] if portal else name, time.monotonic() + 300
         return dict(name=name, confirm=confirm, machine=bool(machine and machine[1] != "<gone>"), on="running" in machine[2] if machine else False,
-                    portal=portal[1] if portal else "", services=[SERVICES.get(s, s) for s in services], dhcp="dhcp" in services)
+                    portal=portal[1] if portal else "", services=[text for s, text in SERVICES.items() if s in services] + [s for s in services if s not in SERVICES], dhcp="dhcp" in services)
 
     def again(self, body, field):
         with self.lock:
