@@ -214,6 +214,12 @@ class Hosts(unittest.TestCase):
                              (dict(disk="64;id"), "disk")):
             with self.subTest(change=change):
                 self.assertEqual(self.request("host-build", dict(dict(services=["dns"]), **change), 400)["field"], name)
+        for services, word in ((["orpheus"], "runs only on NIOS appliances"), (["dns", "orpheus"], "runs only on NIOS appliances"),
+                               (["dns", "dgw"], "Discovery Gateway needs a host of its own"), (["dgw", "discovery"], "needs a host of its own"),
+                               (["discovery", "ntp"], "Network Discovery needs a host of its own")):
+            refused = self.request("host-build", dict(services=services), 400)
+            self.assertEqual((refused["field"], word in refused["error"]), ("services", True), refused)
+        self.assertNotIn("orpheus", dict(self.request("/api/hosts")["services"]), "the account offers it, a host cannot run it")
         self.assertEqual(self.request("/api/hosts")["jobs"], [])
         for vmid in ("205;id", "1", None, "999"):
             self.request("host-remove", dict(vmid=vmid), 400)
@@ -264,7 +270,9 @@ class Hosts(unittest.TestCase):
         for output, want in (("@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.", "new fingerprint"),
                              ("root@pve: Permission denied (publickey).", "refused the key"), ("sudo: a password is required", "sudo without"),
                              ("ssh: connect to host pve port 22: Operation timed out", "Cannot reach Proxmox"),
-                             ("!! 'x' already exists in this shared tenant", "already taken"), ("something else", "unexpectedly")):
+                             ("!! 'x' already exists in this shared tenant", "already taken"),
+                             ("!! NIOS Grid Connector (orpheus) runs only on NIOS appliances, not on a NIOS-X server.", "only on NIOS appliances"),
+                             ("something else", "unexpectedly")):
             self.assertIn(want, server.hosts.explain(output))
 
 
@@ -538,7 +546,7 @@ class PracticeHosts(unittest.TestCase):
 
     def test_whole_life(self):
         self.assertEqual(list(self.names()), ["alex-254", "alex-253", "alex-251"])
-        self.assertEqual(len(self.request("/api/hosts")["services"]), 11)
+        self.assertEqual(len(self.request("/api/hosts")["services"]), 10)
         self.request("host-build", dict(services=["discovery"]))
         self.request("host-build", dict(services=["ntp", "dns"], name="alex-branch"))
         self.assertEqual([j["state"] for j in self.request("/api/hosts")["jobs"]][1], "queued")

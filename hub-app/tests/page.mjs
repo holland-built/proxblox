@@ -316,6 +316,20 @@ async function hostFaults({page, idle, fill, see, check, press, go, heading, ope
         assert.equal(await page.getByRole('button', {name: /^(Remove|Turn on)/}).count(), 0, 'nothing to press on a machine Proxblox did not build')
         await check()
     })
+    // Many services at once: they wrap, the name and the address do not.
+    const busy = {vmid: '214', name: 'sample-datacenter-214', on: true, state: 'online', ip: '198.51.100.212', built: true, services: ['dns', 'dhcp', 'ntp', 'anycast', 'cdc', 'msad', 'dfp', 'authn']}
+    await answer('host-list', body => ({...body, hosts: [busy, {...busy, vmid: '215', name: 'sample-215', services: ['orpheus']}, {...busy, vmid: '216', name: 'sample-' + 'long'.repeat(14)},
+        {...busy, vmid: '217', name: 'sample-217', built: false, on: false, state: '', services: ['dns', 'dhcp']}]}), async () => {
+        await see('NIOS Grid Connector')
+        const wide = page.viewportSize()
+        for (const width of wide.width > 1000 ? [1440, 1280, 1279, 1024, 901] : [wide.width]) {
+            await page.setViewportSize({...wide, width})
+            await check()
+            if (width > 900) assert.deepEqual(await page.locator('.mine table').evaluate(table => [...table.tHead.rows[0].cells, ...[table.tBodies[0].rows[0], table.tBodies[0].rows[1]].flatMap(row => [row.cells[0].firstChild, row.cells[3].firstChild, ...row.querySelectorAll('.quiet')])]
+                .filter(node => { const range = document.createRange(); range.selectNodeContents(node); return new Set([...range.getClientRects()].map(box => Math.round(box.top))).size > 1 }).map(node => node.textContent)), [], 'on two lines at ' + width)
+        }
+        await page.setViewportSize(wide)
+    })
     const job = {id: 'a1', kind: 'build', state: 'failed', vmid: '254', name: 'sample-254', services: ['dns'], text: 'Proxmox has no room left on that storage.', asked: 1, ended: 2}
     await answer('hosts', body => ({...body, jobs: [{...job, times: [[1, 13], [13, 0]]}]}), async () => {
         await heading('sample-254 is not finished')

@@ -4,8 +4,11 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parent
 ROOT = APP.parent
-SERVICES = dict(dns="DNS", dhcp="DHCP", ntp="NTP", anycast="Anycast", dgw="DGW", cdc="Data Connector", msad="MS AD Sync",
-                dfp="DNS Forwarding Proxy", orpheus="NIOS Grid Connector", authn="Access Authentication", discovery="Network Discovery")
+SERVICES = dict(dns="DNS", dhcp="DHCP", ntp="NTP", anycast="Anycast", cdc="Data Connector", msad="MS AD Sync",
+                dfp="DNS Forwarding Proxy", orpheus="NIOS Grid Connector", authn="Access Authentication",
+                dgw="Discovery Gateway", discovery="Network Discovery")
+ALONE = ("dgw", "discovery")        # the Portal refuses these beside other services
+NOT_HERE = "orpheus"                # the Portal offers it, and refuses it on every NIOS-X server. A host can still show it
 PRACTICE = dict(PVE="root@pve-lab", POOL="local-zfs", BRIDGE="vmbr0", IMG="proxmox:auto")
 USUAL = [4, 39, 209, 1, 470]        # seconds per step of the first real build, until a build here has shown its own
 WAIT = 30 * 60                      # how long a new machine may take to reach the Portal
@@ -15,6 +18,7 @@ UNEXPECTED = "Proxblox stopped unexpectedly. Look at Your hosts before you try a
 
 # What the scripts and their tools say, and what a person can do about it. The first match counts.
 EXPLAIN = [(re.compile(pattern), text) for pattern, text in (
+    (r"runs only on NIOS appliances", "NIOS Grid Connector runs only on NIOS appliances, not on a host built here."),
     (r"not the machine this tool built|no build ID on record|the record of VM", "Proxblox did not build the machine that has this number now, so it left it alone."),
     (r"on record on another Proxmox", "This host is on another Proxmox. Put that address back in Proxmox settings first."),
     (r"not what the preview showed", "Something changed since you looked, so this stopped. Choose Remove again to see what is there now."),
@@ -286,14 +290,14 @@ class Hosts:
     def services(self):
         """What this account offers, in the page's order. Asked once per start."""
         if self.hub.practice:
-            return list(SERVICES.items())
+            return [(s, name) for s, name in SERVICES.items() if s != NOT_HERE]
         if not self.offered:
             try:
                 names = json.loads(self.hub.ask("/api/infra/v1/applications"))["results"]["applications"]
                 self.offered = [(s, SERVICES.get(s, s)) for s in sorted(names, key=lambda s: list(SERVICES).index(s) if s in SERVICES else 99)
-                                if re.fullmatch(r"[a-z0-9_]{1,40}", s)]
+                                if re.fullmatch(r"[a-z0-9_]{1,40}", s) and s != NOT_HERE]
             except (ValueError, TypeError, KeyError):
-                return list(SERVICES.items())
+                return [(s, name) for s, name in SERVICES.items() if s != NOT_HERE]
         return self.offered
 
     def state(self):
@@ -301,7 +305,7 @@ class Hosts:
             jobs = [dict(job) for job in self.jobs]
         done = next((j["times"] for j in reversed(jobs) if j["kind"] == "build" and j["state"] == "done" and len(j["times"]) == 5
                      and all(t[1] for t in j["times"])), None)
-        return dict(setup=self.setup(), services=self.services(), jobs=jobs, now=time.time(),
+        return dict(setup=self.setup(), services=self.services(), names=SERVICES, jobs=jobs, now=time.time(),
                     usual=[max(1, round(t[1] - t[0])) for t in done] if done else USUAL)
 
     def rename(self):
@@ -370,10 +374,13 @@ class Hosts:
         owner = self.hub.owner()
         services = body.get("services")
         offered = dict(self.services())
+        if isinstance(services, list) and NOT_HERE in services:
+            raise Refused(explain("runs only on NIOS appliances") + " Leave it out.", "services")
         if not isinstance(services, list) or not services or not all(isinstance(s, str) and s in offered for s in services):
             raise Refused("Tick at least one service.", "services")
-        if "discovery" in services and len(set(services)) > 1:
-            raise Refused("Network Discovery needs a host of its own. Untick it, or untick the others.", "services")
+        alone = next((s for s in ALONE if s in services), None)
+        if alone and len(set(services)) > 1:
+            raise Refused(SERVICES[alone] + " needs a host of its own. Untick it, or untick the others.", "services")
         name = field(body, "name", r"[A-Za-z0-9-]{1,63}", True)
         if name and not re.fullmatch(re.escape(owner) + r"-[A-Za-z0-9]+", name):
             raise Refused("Start the name with %s- and then use only letters and digits." % owner, "name")

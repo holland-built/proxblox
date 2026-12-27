@@ -26,8 +26,8 @@ PIN = ("--vmid", "250", "--name", "tester-250")
 
 # ---- the service menu: does it render, and does it parse both forms? ----
 case("menu renders, Enter takes the default", inputs=["", "", ""], env=HALT,
-     has=["Services available in this tenant:", "1) dfp", "11) dgw",
-          ">> services: dns,dhcp"])
+     has=["Services available in this tenant:", "1) dfp", "10) dgw",
+          ">> services: dns,dhcp"], hasnt=["orpheus"])
 case("numbers pick services", inputs=["", "", "2,3"], env=HALT, has=[">> services: dns,dhcp"])
 case("names pick services", inputs=["", "", "dns,ntp"], env=HALT, has=[">> services: dns,ntp"])
 case("numbers and names mixed", inputs=["", "", "2,ntp"], env=HALT, has=[">> services: dns,ntp"])
@@ -40,6 +40,10 @@ case("out-of-range number is rejected", inputs=["", "", "99"], rc=1,
      has=["!! no service numbered 99"], log_hasnt=["RSYNC"])
 case("unknown service name is rejected", inputs=["", "", "banana"], rc=1,
      has=["is not a service this tenant offers"], log_hasnt=["RSYNC"])
+
+for args in (("--services", "dns,orpheus") + PIN, ("--services=orpheus",) + PIN):
+    case("NIOS Grid Connector is refused before anything is made: " + args[0], args=args, rc=1,
+         has=["NIOS Grid Connector (orpheus) runs only on NIOS appliances"], log_hasnt=["RSYNC", "ALLOCATE", "REMOTE-SCRIPT"])
 
 # ---- the tenant list itself ----
 case("unreachable API falls back to the cached list, and says so",

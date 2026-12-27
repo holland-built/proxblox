@@ -454,11 +454,14 @@ The prompt lists the services your tenant offers, read live from
 
 ```
 Services available in this tenant:
-   dfp,dns,dhcp,cdc,anycast,orpheus,msad,authn,ntp,discovery,dgw
+   dfp,dns,dhcp,cdc,anycast,msad,authn,ntp,discovery,dgw
 
 Which should run on the new host?  (comma-separated, or 'none')
 services [dns,dhcp]:
 ```
+
+NIOS Grid Connector (`orpheus`) is left out, because the Portal allows it only
+on NIOS appliances. Give `discovery` and `dgw` a host of their own.
 
 Registration takes about 2 to 3 minutes and services about 3 to 5 more. The
 script waits up to 30 minutes.

@@ -38,7 +38,7 @@ Then open Holland Hub again, choose **Set up Proxmox**, and fill in the address,
 | Time | 10 to 15 minutes, most of it while the new server updates itself. You can close the page or restart the Hub. The build goes on where it was. |
 | Name | Starts with your initials, then letters and digits. The suggested number is never used twice. A demo can only use a host whose name ends with a number. |
 | Size | At least 3 processors, 4 GB memory and 64 GB disk. |
-| Services | The list comes from your account. Network Discovery cannot share a host with others. |
+| Services | The list comes from your account, at most these 10: DNS, DHCP, NTP, Anycast, Data Connector, MS AD Sync, DNS Forwarding Proxy, Access Authentication, Discovery Gateway and Network Discovery. The last two each need a host of their own. NIOS Grid Connector is not there, because the Portal allows it only on NIOS appliances. |
 | Ready | Only once the Portal shows the host online and every service you picked as started on it, and the join token is off its start disk. |
 | Remove | Shows what goes first. It removes the machine, its host in the Portal and its services, and cannot be undone. It stops if anything changed since you looked, or if the host runs a service that was started elsewhere. |
 | Built with `./niosx` | You can see it here, marked **Built outside Proxblox**. Turn it on or remove it where you built it. |
@@ -46,7 +46,7 @@ Then open Holland Hub again, choose **Set up Proxmox**, and fill in the address,
 | Join token | It is on a small start disk that only root on Proxmox can read, and is taken off once the host has joined. If that fails, the page says the host is built with one step left, and **Try again** does it. |
 | New Proxmox | If you installed Proxmox again, open **Proxmox was installed again** in the settings and enter its new fingerprint. Until then Proxblox refuses it. Hosts from before the new installation can no longer be changed here. |
 
-DNS, DHCP and NTP have been started on real hosts with these scripts. The other services use the same call and have not been tried on a real host yet. Which ones start also depends on your licences.
+The first eight have been started together on one real host with 4 GB of memory. Discovery Gateway and Network Discovery use the same call and have not been started on a real host yet. Which ones start also depends on your licences.
 
 ## Move DHCP
 

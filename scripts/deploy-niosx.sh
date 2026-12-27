@@ -171,8 +171,8 @@ BASENAME=$(printf '%s' "$(basename "$IMG")" | tr -c 'A-Za-z0-9._-' '_')
 SEC=${NIOSX_SECRETS:-$HERE/terraform/secrets.auto.tfvars}
 CSP=${CSP_URL:-https://csp.infoblox.com}
 # Fallback only, used when the API is unreachable. Snapshot of
-# /api/infra/v1/applications on 2026-09-02 — the live fetch is authoritative.
-CACHED_APPS="dfp,dns,dhcp,cdc,anycast,orpheus,msad,authn,ntp,discovery,dgw"
+# /api/infra/v1/applications on 2026-09-02, without orpheus (see niosx_check_services) — the live fetch is authoritative.
+CACHED_APPS="dfp,dns,dhcp,cdc,anycast,msad,authn,ntp,discovery,dgw"
 PENDING_DIR=${NIOSX_PENDING_DIR:-$HOME/.config/niosx/pending}
 
 csp_key() {                 # prints the CSP API key, or explains why it cannot
@@ -204,7 +204,7 @@ fetch_apps() {
   case "$code" in
     200)
       APPS=$(printf '%s' "$body" | sed '$d' \
-             | python3 -c 'import sys,json;print(",".join(json.load(sys.stdin).get("results",{}).get("applications",[])))' 2>/dev/null || true)
+             | python3 -c 'import sys,json;print(",".join(a for a in json.load(sys.stdin).get("results",{}).get("applications",[]) if a != "orpheus"))' 2>/dev/null || true)
       [ -n "$APPS" ] || return 1
       APPS_SRC=live; return 0 ;;
     401|403)
@@ -254,6 +254,7 @@ fi
 SERVICES=${SERVICES:-none}
 SERVICES=$(printf '%s' "$SERVICES" | tr -d '[:space:]')
 echo ">> services: $SERVICES"
+niosx_check_services "$SERVICES"
 
 # join token must actually look like a join token
 if [ -n "$JOINTOKEN" ]; then

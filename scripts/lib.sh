@@ -132,6 +132,13 @@ except (OSError, ValueError, TypeError, KeyError, AttributeError):
 PY
 }
 
+# The Portal lists it with the others, and refuses it on every NIOS-X server.
+niosx_check_services() {
+  case ",$1," in
+    *,orpheus,*) niosx_die "NIOS Grid Connector (orpheus) runs only on NIOS appliances, not on a NIOS-X server." "Leave it out." ;;
+  esac
+}
+
 # LEFT_OFF in config.env lists VM IDs that are switched off on purpose.
 niosx_left_off() {
   case " ${LEFT_OFF:-} " in *" $1 "*) return 0 ;; esac

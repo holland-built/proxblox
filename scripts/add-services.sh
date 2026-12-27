@@ -26,6 +26,7 @@ SERVICES=$(printf '%s' "$SERVICES" | tr -d '[:space:]')
 case "$SERVICES" in
   ""|none) echo "!! no services requested — nothing to do" >&2; exit 1 ;;
 esac
+niosx_check_services "$SERVICES"
 
 TF=${NIOSX_TF_DIR:-$HERE/terraform}
 SEC=${NIOSX_SECRETS:-$TF/secrets.auto.tfvars}

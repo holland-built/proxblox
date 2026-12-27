@@ -273,7 +273,7 @@ const and = words => words.length > 1 ? words.slice(0, -1).join(', ') + ' and ' 
 const underway = job => ['queued', 'running'].includes(job.state)
 let info, listed, timer, asked, sent = {}, servers = []
 
-const names = services => services.map(id => info.services.find(([key]) => key === id)?.[1] || id)
+const names = services => services.map(id => info.names[id] || id)
 
 async function hosts() {
     clearTimeout(timer)
@@ -381,7 +381,8 @@ function hostForm() {
         kept.set('host', now)
         clearProblem()
         describe()
-        if (now.services.includes('discovery') && now.services.length > 1) showProblem(Object.assign(Error('Network Discovery needs a host of its own. Untick it, or untick the others.'), {field: 'services'}))
+        const alone = ['dgw', 'discovery'].find(id => now.services.includes(id)) // The Portal refuses these beside others.
+        if (alone && now.services.length > 1) showProblem(Object.assign(Error(names([alone])[0] + ' needs a host of its own. Untick it, or untick the others.'), {field: 'services'}))
     }
     form.onsubmit = event => {
         event.preventDefault()

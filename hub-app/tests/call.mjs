@@ -227,11 +227,15 @@ export async function wholeHost(hand, {picture} = {}) {
     assert.equal(await page.locator('header nav a').first().innerText(), 'Hosts')
     await see(/ready to use in 10 to 15 minutes\.$/)
     assert.deepEqual(await page.getByRole('checkbox').evaluateAll(nodes => nodes.map(node => node.value + node.checked)),
-        ['dnstrue', 'dhcptrue', ...['ntp', 'anycast', 'dgw', 'cdc', 'msad', 'dfp', 'orpheus', 'authn', 'discovery'].map(id => id + 'false')])
+        ['dnstrue', 'dhcptrue', ...['ntp', 'anycast', 'cdc', 'msad', 'dfp', 'authn', 'dgw', 'discovery'].map(id => id + 'false')])
     assert.equal(await page.getByLabel('Name', {exact: true}).inputValue(), 'sample-255')
     assert.equal(await row('sample-250').count() + await row('sample-west-252').count(), 0, 'only hosts of this person, in this Proxmox')
 
     // What cannot be built says why, next to what to change.
+    await tick('Discovery Gateway')
+    await see('Discovery Gateway needs a host of its own. Untick it, or untick the others.')
+    await tick('Discovery Gateway')
+    assert.equal(await page.locator('#wrong').count(), 0)
     await tick('Network Discovery')
     await see(/^Network Discovery needs a host of its own/)
     await press('Build host')
