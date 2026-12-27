@@ -317,6 +317,16 @@ class PracticeHosts(unittest.TestCase):
         self.assertEqual(set(self.names()), set(now) - {"alex-254"})
         self.assertFalse(Path(os.environ["STUB_LOG"]).exists(), "Practice used a real tool")
 
+    def test_a_host_from_the_typed_command(self):
+        """Its services are on record elsewhere, so removing it here would leave them running."""
+        real = self.http.hosts.run
+        def run(args, *more, **env):
+            code, output = real(args, *more, **env)
+            return code, "\n".join(line for line in output.splitlines() if "bloxone_infra_service" not in line)
+        with patch.object(self.http.hosts, "run", run):
+            self.assertIn("outside this app", self.request("host-remove", dict(vmid="251"), 400)["error"])
+        self.assertIn("alex-251", self.names())
+
     def test_restart_in_the_middle(self):
         """The app stops while a host is being built. The next start finishes that same machine."""
         for stop_at in (1, 3):

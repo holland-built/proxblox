@@ -1,5 +1,5 @@
 """Build, start and remove hosts. The scripts do the work, one job at a time. This keeps what happened, so the page can close."""
-import json, os, re, secrets, shutil, signal, subprocess, tempfile, threading, time
+import json, os, re, secrets, shutil, signal, subprocess, tempfile, threading, time, uuid
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent
@@ -72,6 +72,10 @@ class Hosts:
         for source in [*(ROOT / "terraform").glob("*.tf"), ROOT / "terraform" / ".terraform.lock.hcl"]:
             if source.is_file():
                 shutil.copyfile(source, self.terraform / source.name)
+        # Removing a host refuses to go on without a record of services. Before the first one, that record is empty.
+        if not list(self.terraform.glob("terraform.tfstate*")):
+            (self.terraform / "terraform.tfstate").write_text(json.dumps(dict(
+                version=4, terraform_version="1.6.0", serial=1, lineage=str(uuid.uuid4()), outputs={}, resources=[])))
         try:
             self.jobs = json.loads(self.path.read_text())
         except (OSError, ValueError):
@@ -329,14 +333,14 @@ class Hosts:
         row = next((r for r in now["hosts"] if r["vmid"] == vmid), None)
         started = next((j for j in self.jobs if j["vmid"] == vmid and j["kind"] == "build" and j["state"] == "failed"), None)
         if row and (row["built"] or started):
-            return row["name"]
+            return row
         if started and not now["problem"]:
-            return started["name"]
+            return dict(name=started["name"], services=[])
         raise Refused(now["problem"] or "Proxblox did not build that machine, so it leaves it alone.")
 
     def turn_on(self, body, field):
         vmid = body.get("vmid")
-        return self.add(kind="start", name=self.mine(vmid), vmid=vmid, services=[])
+        return self.add(kind="start", name=self.mine(vmid)["name"], vmid=vmid, services=[])
 
     def remove(self, body, field):
         """First what goes. Then, with the one-use answer that came with it, the removal."""
@@ -348,7 +352,8 @@ class Hosts:
                     and held[1] == vmid and time.monotonic() < held[3]):
                 raise Refused("Check again what will be removed.")
             return self.add(kind="remove", name=held[2], vmid=vmid, services=[])
-        name = self.mine(vmid)
+        row = self.mine(vmid)
+        name = row["name"]
         if self.hub.practice:
             self.seed()
         code, output = self.run(["teardown", vmid, "--dry-run"])
@@ -363,6 +368,9 @@ class Hosts:
         machine = re.search(r'^  Proxmox   VM \d+  "(.*?)"  (.*)$', output, re.M)
         portal = re.search(r'^  Portal    host "(.*?)"', output, re.M)
         services = re.findall(r'bloxone_infra_service\.svc\["%s-([a-z0-9_]+)"\]' % re.escape(portal[1] if portal else name), output)
+        if set(row["services"]) - set(services):
+            raise Refused("The services of %s were started outside this app, so removing it here would leave them behind. "
+                          "Remove it where you built it." % name)
         confirm = secrets.token_urlsafe(18)
         self.held = confirm, vmid, portal[1] if portal else name, time.monotonic() + 300
         return dict(name=name, confirm=confirm, machine=bool(machine and machine[1] != "<gone>"), on="running" in machine[2] if machine else False,

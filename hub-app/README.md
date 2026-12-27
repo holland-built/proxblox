@@ -40,6 +40,7 @@ Then open Holland Hub again, choose **Set up Proxmox**, and fill in the address,
 | Size | At least 3 processors, 4 GB memory and 64 GB disk. |
 | Services | The list comes from your account. Network Discovery cannot share a host with others. |
 | Remove | Shows what goes first. It removes the machine, its host in the Portal and its services, and cannot be undone. |
+| Built with `./niosx` | You can see it and turn it on here. Remove it with `./niosx teardown`, which knows its services. |
 | Safety | Proxblox leaves every machine alone that it did not build for you, and never sets a serial number. |
 | New Proxmox | If you installed Proxmox again, tick **Proxmox was installed again** in the settings. Until then Proxblox refuses it. |
 
