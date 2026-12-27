@@ -24,9 +24,9 @@ WORDS = {"ipam/subnet": "Subnets", "ipam/range": "DHCP ranges",
 DEMO = ""        # the open demo a job belongs to, so that ending the call can undo it
 CHANGES = ENV("NIOSX_CHANGES_DIR") or os.path.join(HERE, "changes")
 NAME = r"(?=.{1,253}$)[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?"
-NOUN = {"retag": "tag change", "retire": "zone retirement", "network": "network", "lists": "list change",
+NOUN = {"move": "DHCP move", "retag": "tag change", "retire": "zone retirement", "network": "network", "lists": "list change",
         "zone": "zone copy", "bulk": "bulk run", "one": "single addition"}
-EMPTY = {"retag": "No tag changes to clear.", "network": "No networks to clear.", "lists": "No list changes to clear.",
+EMPTY = {"move": "No DHCP moves to clear.", "retag": "No tag changes to clear.", "network": "No networks to clear.", "lists": "No list changes to clear.",
          "zone": "No zone copies to clear.", "bulk": "No bulk runs to clear.", "one": "No single additions to clear."}
 
 
@@ -144,6 +144,9 @@ def clear(c):
         return site_lists.clear(API, c)
     if c.job == "retag":
         return site_retag.clear(API, c)
+    if c.job == "move":
+        import site_move        # only here and in parse: the Hub's container does not carry the move's files yet
+        return site_move.clear(API, c)
     if c.job == "zone":
         run = shared.load(c.run, "zone")
         if run.get("job") == "retire":
@@ -679,7 +682,11 @@ def parse():
                 parser.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
                 parser.add_argument("--ticket", type=ticket, help="ticket number, saved as the change_ref tag")
     additions = {}
-    for name, module in (("network", site_network), ("lists", site_lists), ("retag", site_retag)):
+    modules = dict(network=site_network, lists=site_lists, retag=site_retag)
+    if sys.argv[1:2] == ["move"]:
+        import site_move
+        modules["move"] = site_move
+    for name, module in modules.items():
         actions = jobs.add_parser(name).add_subparsers(dest="cmd", required=True)
         additions[name] = actions
         module.arguments(actions.add_parser("plan"))
@@ -687,6 +694,8 @@ def parse():
         module.arguments(apply)
         apply.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
         apply.add_argument("--ticket", type=ticket)
+    if "move" in additions:
+        additions["move"].add_parser("names", help="the DHCP servers and HA pairs you can name in --from and --to")
     diff = jobs.add_parser("compare", help="compare a site with its template without changing it")
     diff.set_defaults(cmd="compare")
     diff.add_argument("--space", required=True)
@@ -708,7 +717,7 @@ def parse():
         s = job.add_parser("clear", help="remove what one run added, newest first")
         s.add_argument("--run", required=True, type=run_id)
         s.add_argument("--dry-run", action="store_true", help="show what would go, remove nothing")
-        if job != additions["retag"]:
+        if job not in (additions["retag"], additions.get("move")):
             s.add_argument("--forget", metavar="MARK", help="drop the one object with this mark from the record, if it "
                            "cannot be found: only when you know its create never landed")
         s.add_argument("--ticket", type=ticket, help="ticket number, saved in the run record")
@@ -731,8 +740,10 @@ def command(c):
         return site_network.compare(API, c)
     if c.cmd in ("retire-plan", "retire"):
         return site_retire.retire(API, c)
-    if c.job in ("lists", "retag"):
-        module = site_lists if c.job == "lists" else site_retag
+    if c.job in ("lists", "retag", "move"):
+        module = sys.modules["site_" + c.job]
+        if c.cmd == "names":
+            return module.names(API, c)
         if c.cmd == "plan":
             return module.plan(API, c)
         if c.cmd == "apply":
@@ -742,6 +753,6 @@ def command(c):
             "clear": clear, "status": status}[c.cmd](c)
 
 
-shared.finish(parse, {cmd: command for cmd in ("plan", "copy", "apply", "clear", "status", "runs", "compare", "retire-plan", "retire", "end")},
+shared.finish(parse, {cmd: command for cmd in ("plan", "copy", "apply", "clear", "status", "runs", "names", "compare", "retire-plan", "retire", "end")},
               ("copy", "apply", "clear", "retire", "end"),
               "Another build, copy or clear is running. Try again when it finishes.")
