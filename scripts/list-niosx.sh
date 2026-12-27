@@ -11,7 +11,7 @@ CONFIG=${NIOSX_CONFIG:-$HERE/config.env}
 . "$HERE/scripts/lib.sh"
 : "${PVE:?set PVE in config.env}"; : "${OWNER:?set OWNER in config.env}"
 niosx_check_no_cr PVE OWNER
-TF=$HERE/terraform; CSP=${CSP_URL:-https://csp.infoblox.com}
+TF=${NIOSX_TF_DIR:-$HERE/terraform}; CSP=${CSP_URL:-https://csp.infoblox.com}
 SEC=${NIOSX_SECRETS:-$TF/secrets.auto.tfvars}
 JOURNAL_DIR=${NIOSX_STATE_DIR:-$HOME/.config/niosx/teardown}
 

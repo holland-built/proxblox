@@ -32,6 +32,8 @@ case "$args" in
       fi
       [ -n "$cfg" ] || exit 1
       printf '%s\n' "$cfg"; exit 0 ;;
+  *"ls -1v "*)            log "IMAGE"; echo "${STUB_IMAGE-/var/lib/vz/template/qcow/NIOS-X_test.qcow2}"; exit 0 ;;
+  *"test -f "*)           [ -n "${STUB_IMAGE-yes}" ]; exit ;;
   *"qm status"*)          log "QM-STATUS"; echo "status: ${STUB_QM_STATUS:-stopped}"; exit 0 ;;
 esac
 

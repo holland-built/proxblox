@@ -67,7 +67,7 @@ for t in ssh curl python3 tofu; do
   command -v "$t" >/dev/null 2>&1 || { echo "!! missing required tool: $t" >&2; exit 2; }
 done
 
-TF=$HERE/terraform
+TF=${NIOSX_TF_DIR:-$HERE/terraform}
 SEC=${NIOSX_SECRETS:-$TF/secrets.auto.tfvars}
 CSP=${CSP_URL:-https://csp.infoblox.com}
 # One file, read by this script AND by Terraform: the override sets both.

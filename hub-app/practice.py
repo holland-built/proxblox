@@ -1,6 +1,7 @@
 """A private practice account. One CLI job at a time, each change saved before its reply."""
 import ipaddress, json, os, re, socket, threading, uuid
 from pathlib import Path
+import practice_host
 
 CONFIG = Path(os.environ["NIOSX_CONFIG"])
 STORE = CONFIG.with_name("portal.json")
@@ -25,15 +26,15 @@ objects = json.loads(STORE.read_text()) if STORE.exists() else {
 
 def inventory(kind):
     if kind in ("detail_hosts", "dns/host"):
-        owner = CONFIG.read_text().strip().partition("=")[2]
-        other = "another" if owner != "another" else "someone"
-        for i, prefix in enumerate((other, owner, owner + "-west", owner, owner)):
-            ip = "192.0.2.%d" % (30 + i)
+        owner = practice_host.owner()
+        others = [dict(id="0", display_name="%s-250" % ("another" if owner != "another" else "someone"), ip_address="192.0.2.30"),
+                  dict(id="2", display_name=owner + "-west-252", ip_address="192.0.2.32")]
+        rows = [dict(host, composite_status="online", services=["dns"]) for host in others] + list(practice_host.hosts())
+        for host in sorted(rows, key=lambda host: int(host["id"])):
             if kind == "detail_hosts":
-                yield dict(id=str(i), display_name="%s-%d" % (prefix, 250 + i), ip_address=ip,
-                           composite_status="offline" if i == 3 else "online")
-            elif i != 4:
-                yield dict(id="dns/host/%d" % i, address=ip)
+                yield host
+            elif "dns" in host["services"]:
+                yield dict(id="dns/host/" + host["id"], address=host["ip_address"])
     for oid, obj in sorted(objects.items()):
         if oid.rpartition("/")[0] == kind:
             yield dict(obj, id=oid)

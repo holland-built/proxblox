@@ -44,7 +44,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-TF=$HERE/terraform
+TF=${NIOSX_TF_DIR:-$HERE/terraform}
 SEC=${NIOSX_SECRETS:-$TF/secrets.auto.tfvars}
 CSP=${CSP_URL:-https://csp.infoblox.com}
 PENDING_DIR=${NIOSX_PENDING_DIR:-$HOME/.config/niosx/pending}

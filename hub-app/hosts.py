@@ -1,0 +1,496 @@
+"""Build, start and remove hosts. The scripts do the work, one job at a time. This keeps what happened, so the page can close."""
+import json, os, re, secrets, shutil, signal, subprocess, tempfile, threading, time
+from pathlib import Path
+
+APP = Path(__file__).resolve().parent
+ROOT = APP.parent
+SERVICES = dict(dns="DNS", dhcp="DHCP", ntp="NTP", anycast="Anycast", dgw="DGW", cdc="Data Connector", msad="MS AD Sync",
+                dfp="DNS Forwarding Proxy", orpheus="NIOS Grid Connector", authn="Access Authentication", discovery="Network Discovery")
+USUAL = [15, 60, 150, 5, 60]        # seconds per step, until a build here has shown the real ones
+WAIT = 30 * 60                      # how long a new machine may take to reach the Portal
+NO_KEY = "Save the private SSH key for Proxmox in a file named .proxblox-proxmox-key in your home folder, then open Holland Hub again."
+NO_TOKEN = "Save the Portal's join token in a file named .proxblox-join-token in your home folder, then open Holland Hub again."
+UNEXPECTED = "Proxblox stopped unexpectedly. Look at Your hosts before you try again."
+
+# What the scripts and their tools say, and what a person can do about it. The first match counts.
+EXPLAIN = [(re.compile(pattern), text) for pattern, text in (
+    (r"IDENTIFICATION HAS CHANGED|Host key verification failed",
+     "This is not the Proxmox that Proxblox knows. If you installed it again, tick “Proxmox was installed again” in Proxmox settings and save."),
+    (r"Permission denied", "Proxmox refused the key. Put its public half in the login's authorized keys on Proxmox."),
+    (r"sudo: ", "The Proxmox login must be able to use sudo without a password."),
+    (r"[Cc]ould not resolve|timed out during|Connection (timed out|refused|closed|reset)|No route to host|Operation timed out|cannot ssh to|unreachable",
+     "Cannot reach Proxmox. Check its address and your VPN."),
+    (r"not a Proxmox host", "That address answers, but it is not a Proxmox host."),
+    (r"already exists in this shared tenant", "That name is already taken in the shared account. Build it again with another name."),
+    (r"is not a service this tenant offers|is not offered by this tenant", "This account does not offer one of the services you picked."),
+    (r"no storage named|storage '[^']*' does not exist", "Proxmox has no storage with that name for disks. Correct it in Proxmox settings."),
+    (r"no bridge named|bridge '[^']*' does not exist", "Proxmox has no network bridge with that name. Correct it in Proxmox settings."),
+    (r"no NIOS-X image on Proxmox", "The Infoblox server image is not on Proxmox yet. Download the NIOS-X QCOW2 image from the Portal and copy it to "
+                                    "/var/lib/vz/template/qcow on Proxmox."),
+    (r"genisoimage", "Proxmox misses the genisoimage program. Install it there, then try again."),
+    (r"CSP rejected the API key|no CSP API key", "The Portal refused your API key. Get a new one there and save it again."),
+    (r"does not look like a join token", "The file with the join token holds something else. A join token ends in .ibjt."),
+    (r"out of space|No space left|not enough space", "Proxmox has no room left on that storage."),
+    (r"is locked|can't lock|got timeout", "Proxmox is still busy with this machine. Wait a minute, then try again."),
+    (r"CSP lookup failed|could not ask the Portal", "The Portal did not answer. Try again in a minute."),
+    (r"matched — ambiguous|disagrees with Portal|plan would touch more", "The records of this host do not match the Portal, so nothing was removed. Remove it in the Portal and in Proxmox."),
+    (r"could not start|tofu", "The host is in the Portal, but its services did not start. Try again. If it keeps failing, start them in the Portal."),
+)]
+
+
+class Failed(Exception):
+    """A job stopped. The text is what the person reads."""
+
+
+class Refused(ValueError):
+    """Something the person can correct, and which field it is in."""
+    def __init__(self, message, name=""):
+        super().__init__(message)
+        self.name = name
+
+
+def explain(output, otherwise=UNEXPECTED):
+    return next((text for pattern, text in EXPLAIN if pattern.search(output)), otherwise)
+
+
+class Hosts:
+    def __init__(self, hub, root, key):
+        self.hub, self.root = hub, root
+        self.key, self.token = key.with_name("proxmox-key"), key.with_name("join-token")
+        self.path, self.known = root / "jobs.json", root / "known_hosts"
+        self.pending, self.terraform = root / "pending", root / "terraform"
+        self.pause = float(os.getenv("PROXBLOX_PRACTICE_PAUSE") or 1) if hub.practice else float(os.getenv("PROXBLOX_POLL") or 20)
+        self.lock, self.listing, self.running = threading.RLock(), threading.Lock(), threading.Lock()
+        self.wake, self.closed, self.processes, self.held, self.last = threading.Event(), False, set(), None, None
+        self.offered = None
+        self.private = Path(tempfile.mkdtemp(prefix="proxblox-"))
+        self.terraform.mkdir(exist_ok=True)
+        (self.terraform / "td.plan").unlink(missing_ok=True)
+        for source in [*(ROOT / "terraform").glob("*.tf"), ROOT / "terraform" / ".terraform.lock.hcl"]:
+            if source.is_file():
+                shutil.copyfile(source, self.terraform / source.name)
+        try:
+            self.jobs = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            self.jobs = []
+        self.thread = threading.Thread(target=self.work, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        """Stop now. The next start picks the job up again."""
+        self.closed = True
+        self.wake.set()
+        for process in list(self.processes):
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+                process.wait(7)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.thread.join(5)
+        shutil.rmtree(self.private, ignore_errors=True)
+
+    # ---- settings ----
+    def setup(self):
+        values = self.hub.settings()
+        user, _, address = values.get("PVE", "").partition("@")
+        missing = []
+        if not self.hub.practice:
+            missing = [text for path, text in ((self.key, NO_KEY), (self.token, NO_TOKEN)) if not self.secret(path)]
+        return dict(ready=bool(address) and not missing, missing=missing, address=address, user=user, pool=values.get("POOL", ""),
+                    bridge=values.get("BRIDGE", ""), fingerprint=self.fingerprint(address))
+
+    @staticmethod
+    def secret(path):
+        try:
+            return path.read_text().strip()
+        except (OSError, UnicodeDecodeError):
+            return ""
+
+    def fingerprint(self, address):
+        if not address or not self.known.is_file():
+            return ""
+        out = subprocess.run(["ssh-keygen", "-l", "-F", address, "-f", str(self.known)], capture_output=True, text=True).stdout
+        return " ".join(dict.fromkeys(re.findall(r"SHA256:\S+", out)))
+
+    def save_settings(self, body, field):
+        """Save what was typed, then ask Proxmox whether it is enough."""
+        address = field(body, "address", r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
+        user = field(body, "user", r"[a-z_][a-z0-9_-]{0,31}")
+        pool = field(body, "pool", r"[A-Za-z][A-Za-z0-9_.-]{0,62}")
+        bridge = field(body, "bridge", r"[A-Za-z][A-Za-z0-9_.-]{0,14}")
+        if self.active():
+            raise Refused("Wait until your hosts are finished, then change this.")
+        self.hub.save_settings(PVE=user + "@" + address, POOL=pool, BRIDGE=bridge, IMG="proxmox:auto")
+        if body.get("trust") is True:
+            self.known.unlink(missing_ok=True)
+        with self.lock:
+            self.last = None
+        setup = self.setup()
+        return dict(setup, problem="" if setup["missing"] else self.probe())
+
+    def probe(self):
+        code, output = self.run([str(ROOT / "scripts" / "probe-niosx.sh")])
+        if code == 0:
+            return ""
+        return " ".join(dict.fromkeys(explain(line, "") for line in output.splitlines())).strip() or "Proxmox did not answer as expected."
+
+    # ---- running the scripts ----
+    def prepare(self):
+        """Fresh copies of the keys, private to this process and gone with it."""
+        key = self.hub.credential() or "practice"
+        config = self.private / "ssh_config"
+        files = {"secrets.tfvars": 'infoblox_api_key = "%s"\n' % key, "proxmox-key": (self.secret(self.key) or "none") + "\n",
+                 "ssh_config": "Host *\n  IdentityFile %s\n  IdentitiesOnly yes\n  BatchMode yes\n  ConnectTimeout 10\n"
+                               "  UserKnownHostsFile %s\n  StrictHostKeyChecking accept-new\n  ServerAliveInterval 15\n"
+                               "  ServerAliveCountMax 4\n" % (self.private / "proxmox-key", self.known)}
+        for name, text in files.items():
+            tmp = self.private / (name + ".%d" % threading.get_ident())
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                f.write(text)
+            os.replace(tmp, self.private / name)
+        path = self.hub.env.get("PATH", os.defpath)
+        return dict(self.hub.env, PATH=str(APP / ("practice-bin" if self.hub.practice else "bin")) + os.pathsep + path,
+                    PROXBLOX_SSH=shutil.which("ssh", path=path) or "ssh", PROXBLOX_SSH_CONFIG=str(config),
+                    NIOSX_SECRETS=str(self.private / "secrets.tfvars"), TF_VAR_infoblox_api_key=key,
+                    NIOSX_TOKEN_FILE=str(self.practice_token() if self.hub.practice else self.token),
+                    NIOSX_PENDING_DIR=str(self.pending), NIOSX_STATE_DIR=str(self.root / "teardown"), NIOSX_TF_DIR=str(self.terraform),
+                    TF_IN_AUTOMATION="1", CHECKPOINT_DISABLE="1", HOME=str(self.private))
+
+    def practice_token(self):
+        path = self.private / "join-token"
+        path.write_text("practice.ibjt\n")
+        return path
+
+    def run(self, args, each=None, **env):
+        """One script: its exit code and what it said. Its output is never logged or sent on as it is."""
+        lines = []
+        with subprocess.Popen(args if args[0].startswith("/") else ["./niosx", *args], cwd=ROOT, env=dict(self.prepare(), **env),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                              text=True, errors="replace") as process:
+            self.processes.add(process)
+            try:
+                if self.closed:
+                    process.kill()
+                for line in process.stdout:
+                    lines.append(line)
+                    if each:
+                        each(line)
+            finally:
+                self.processes.discard(process)
+        (self.terraform / "td.plan").unlink(missing_ok=True)        # a plan holds the key
+        return process.returncode, "".join(lines)
+
+    # ---- the list ----
+    def list(self):
+        """Your hosts, as ./niosx list tells them. People who ask at the same time share one answer."""
+        asked = time.monotonic()
+        with self.listing:
+            if not (self.last and self.last[0] > asked):
+                self.last = time.monotonic(), self.read()
+            return self.last[1]
+
+    def read(self):
+        code, output = self.run(["list"])
+        owner = self.hub.owner() + "-"
+        parts = re.split(r"^== (.+?) ==$", output, flags=re.M)
+        parts = {name.split(" ")[0]: text for name, text in zip(parts[1::2], parts[2::2])}
+        machines, portal = parts.get("Proxmox", ""), parts.get("Infoblox", "")
+        if code or "cannot reach" in machines:
+            return dict(hosts=[], next="", problem=self.probe() or "Your hosts could not be read. Look again in a minute.")
+        rows = {}
+        for line in portal.splitlines():
+            match = re.fullmatch(r"  (\S+)\s+(\S+)\s+(\S+)\s+(\S+)", line)
+            if match and match[1].startswith(owner):
+                services = [s for s in match[4].split(",") if s in SERVICES]
+                rows[match[1]] = dict(vmid="", name=match[1], on=match[3] == "online", state=match[3],
+                                      ip=match[2] if match[2] != "?" else "", services=sorted(services, key=list(SERVICES).index))
+        for line in machines.splitlines():
+            match = re.match(r"  (\d+)\s+(\S+)\s+([0-9a-f:]{17})\s+(\w+)(.*)", line)
+            if match and match[2].startswith(owner):
+                row = rows.setdefault(match[2], dict(name=match[2], state="", ip="", services=[]))
+                row.update(vmid=match[1], on=match[4] == "running", built="no join seed" not in match[5])
+        after = re.search(r"next VMID: (\d+)", machines)
+        problem = re.search(r"^  \((Portal [^)]*)\)?$", portal, re.M)
+        return dict(hosts=sorted((dict(row, built=row.get("built", False)) for row in rows.values()), key=lambda row: row["name"], reverse=True),
+                    next=after[1] if after else "", problem="The Portal did not answer, so addresses and services are missing." if problem else "")
+
+    def services(self):
+        """What this account offers, in the page's order. Asked once per start."""
+        if self.hub.practice:
+            return list(SERVICES.items())
+        if not self.offered:
+            try:
+                names = json.loads(self.hub.ask("/api/infra/v1/applications"))["results"]["applications"]
+                self.offered = [(s, SERVICES.get(s, s)) for s in sorted(names, key=lambda s: list(SERVICES).index(s) if s in SERVICES else 99)
+                                if re.fullmatch(r"[a-z0-9_]{1,40}", s)]
+            except (ValueError, TypeError, KeyError):
+                return list(SERVICES.items())
+        return self.offered
+
+    def state(self):
+        with self.lock:
+            jobs = [dict(job) for job in self.jobs]
+        done = next((j["times"] for j in reversed(jobs) if j["kind"] == "build" and j["state"] == "done" and len(j["times"]) == 5
+                     and all(t[1] for t in j["times"])), None)
+        return dict(setup=self.setup(), services=self.services(), jobs=jobs, now=time.time(),
+                    usual=[max(1, round(t[1] - t[0])) for t in done] if done else USUAL)
+
+    def rename(self):
+        """May the owner's name change? Not while it is part of a host. Practice hosts start again with the new name."""
+        with self.lock:
+            try:
+                kept = json.loads(Path(self.hub.env["NIOSX_HOSTS_JSON"]).read_text())
+            except FileNotFoundError:
+                kept = {}
+            if self.active() or (not self.hub.practice and (kept or any(j["vmid"] and j["state"] == "failed" for j in self.jobs))):
+                return False
+            self.jobs, self.last = [], None
+            self.save()
+            if self.hub.practice:
+                for name in ("machines.json", "hosts.json"):
+                    (self.root / name).unlink(missing_ok=True)
+            return True
+
+    # ---- asking for work ----
+    def active(self):
+        with self.lock:
+            return [job for job in self.jobs if job["state"] in ("queued", "running")]
+
+    def job(self, body):
+        job = next((j for j in self.jobs if j["id"] == body.get("id")), None)
+        if not job:
+            raise Refused("That job is no longer in the list.")
+        return job
+
+    def save(self):
+        with self.lock:
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.jobs))
+            tmp.replace(self.path)
+
+    def add(self, **job):
+        with self.lock:
+            if len(self.active()) >= 5:
+                raise Refused("Five are waiting already. Let some finish first.")
+            if self.hub.practice:
+                self.seed()
+            job = dict(dict(id=secrets.token_hex(6), state="queued", vmid="", text="", times=[], asked=time.time(), ended=0), **job)
+            self.jobs = [*self.jobs, job][-20:]
+            self.save()
+        self.wake.set()
+        return dict(id=job["id"])
+
+    def seed(self):
+        subprocess.run(["python3", "-c", "import practice_host; practice_host.seed()"], cwd=APP, env=self.hub.env, check=True)
+
+    def need_setup(self):
+        setup = self.setup()
+        if not setup["ready"]:
+            raise Refused(" ".join(setup["missing"]) or "Fill in Proxmox settings first.")
+
+    def build(self, body, field):
+        owner = self.hub.owner()
+        services = body.get("services")
+        offered = dict(self.services())
+        if not isinstance(services, list) or not services or not all(isinstance(s, str) and s in offered for s in services):
+            raise Refused("Tick at least one service.", "services")
+        if "discovery" in services and len(set(services)) > 1:
+            raise Refused("Network Discovery needs a host of its own. Untick it, or untick the others.", "services")
+        name = field(body, "name", r"[A-Za-z0-9-]{1,63}", True)
+        if name and not re.fullmatch(re.escape(owner) + r"-[A-Za-z0-9-]*[A-Za-z0-9]", name):
+            raise Refused("Start the name with %s- and end it with a letter or digit." % owner, "name")
+        if name and any(job.get("name") == name for job in self.active()):
+            raise Refused("A host with that name is being built already.", "name")
+        size = {}
+        for key, low, high, what in (("cores", 3, 64, "processors"), ("memory", 4, 256, "GB of memory"), ("disk", 64, 2048, "GB of disk")):
+            value = field(body, key, r"[0-9]{1,4}", True) or str(low)
+            if not low <= int(value) <= high:
+                raise Refused("Use %d to %d %s." % (low, high, what), key)
+            size[key] = int(value)
+        self.need_setup()
+        return self.add(kind="build", name=name, services=sorted(set(services), key=list(offered).index), **size)
+
+    def mine(self, vmid):
+        """Only a machine this tool built for this person. Read again now, never taken from the page."""
+        if not isinstance(vmid, str) or not re.fullmatch(r"[1-9][0-9]{2,8}", vmid):
+            raise Refused("Choose a host from the list.")
+        self.need_setup()
+        if any(job["vmid"] == vmid for job in self.active()):
+            raise Refused("Proxblox is still working on that host.")
+        now = self.list()
+        row = next((r for r in now["hosts"] if r["vmid"] == vmid), None)
+        started = next((j for j in self.jobs if j["vmid"] == vmid and j["kind"] == "build" and j["state"] == "failed"), None)
+        if row and (row["built"] or started):
+            return row["name"]
+        if started and not now["problem"]:
+            return started["name"]
+        raise Refused(now["problem"] or "Proxblox did not build that machine, so it leaves it alone.")
+
+    def turn_on(self, body, field):
+        vmid = body.get("vmid")
+        return self.add(kind="start", name=self.mine(vmid), vmid=vmid, services=[])
+
+    def remove(self, body, field):
+        """First what goes. Then, with the one-use answer that came with it, the removal."""
+        vmid, held = body.get("vmid"), self.held
+        if "confirm" in body:
+            self.held = None
+            token = body["confirm"]
+            if not (held and isinstance(token, str) and token.isascii() and secrets.compare_digest(token, held[0])
+                    and held[1] == vmid and time.monotonic() < held[3]):
+                raise Refused("Check again what will be removed.")
+            return self.add(kind="remove", name=held[2], vmid=vmid, services=[])
+        name = self.mine(vmid)
+        if self.hub.practice:
+            self.seed()
+        code, output = self.run(["teardown", vmid, "--dry-run"])
+        if "Nothing to tear down" in output or "nothing local ties" in output:
+            with self.lock:
+                self.jobs = [j for j in self.jobs if j["vmid"] != vmid]
+                (self.pending / (vmid + ".json")).unlink(missing_ok=True)
+                self.save()
+            return dict(gone=True, name=name)
+        if code:
+            raise Refused(explain(output, "Proxblox could not check what would be removed. Nothing was removed."))
+        machine = re.search(r'^  Proxmox   VM \d+  "(.*?)"  (.*)$', output, re.M)
+        portal = re.search(r'^  Portal    host "(.*?)"', output, re.M)
+        services = re.findall(r'bloxone_infra_service\.svc\["%s-([a-z0-9_]+)"\]' % re.escape(portal[1] if portal else name), output)
+        confirm = secrets.token_urlsafe(18)
+        self.held = confirm, vmid, portal[1] if portal else name, time.monotonic() + 300
+        return dict(name=name, confirm=confirm, machine=bool(machine and machine[1] != "<gone>"), on="running" in machine[2] if machine else False,
+                    portal=portal[1] if portal else "", services=[SERVICES.get(s, s) for s in services], dhcp="dhcp" in services)
+
+    def again(self, body, field):
+        with self.lock:
+            job = self.job(body)
+            if job["state"] != "failed":
+                raise Refused("That job is not stopped.")
+            if job["times"]:
+                job["times"][-1] = [time.time(), 0]
+            job.update(state="queued", text="")
+            self.save()
+        self.wake.set()
+        return dict(id=job["id"])
+
+    def dismiss(self, body, field):
+        with self.lock:
+            job = self.job(body)
+            if job["state"] == "running":
+                raise Refused("That job is running.")
+            self.jobs.remove(job)
+            self.save()
+        return dict(ok=True)
+
+    # ---- doing it ----
+    def work(self):
+        while not self.closed:
+            job = next(iter(self.active()), None)
+            if not job:
+                self.wake.wait()
+                self.wake.clear()
+                continue
+            self.put(job, state="running")
+            try:
+                {"build": self.do_build, "start": self.do_start, "remove": self.do_remove}[job["kind"]](job)
+                if not self.closed:
+                    self.step(job, None)
+                    self.put(job, state="done", ended=time.time())
+            except Failed as e:
+                self.put(job, state="failed", text=self.hide(str(e)), ended=time.time())
+            except Exception:
+                self.put(job, state="failed", text=UNEXPECTED, ended=time.time())
+            with self.lock:
+                self.last = None
+
+    def hide(self, text):
+        for value in (self.hub.credential(), self.secret(self.token)):
+            text = text.replace(value, "[hidden]") if value else text
+        return text
+
+    def put(self, job, **change):
+        if not self.closed or change.get("state") == "running":
+            with self.lock:
+                job.update(change)
+                self.save()
+
+    def step(self, job, n):
+        """Step n starts now and the one before it ends. None ends the last."""
+        times, now = job["times"], time.time()
+        if n is not None and len(times) > n:
+            return
+        if times and not times[-1][1]:
+            times[-1][1] = now
+        while n is not None and len(times) <= n:
+            times.append([now, 0 if len(times) == n else now])
+        self.put(job)
+
+    def script(self, job, args, **env):
+        code, output = self.run(args, **env)
+        if self.closed:
+            raise Failed("")            # not saved: the next start goes on from the record
+        return code, output
+
+    def do_build(self, job):
+        record = self.pending / ("%s.json" % job["vmid"])
+        if not (job["vmid"] and record.is_file()):
+            self.deploy(job)
+            record = self.pending / ("%s.json" % job["vmid"])
+        self.step(job, 2)
+        until = time.monotonic() + WAIT
+        while record.is_file():
+            code, output = self.script(job, ["check", job["vmid"], "--finish"], each=lambda line: self.follow(job, line))
+            if not record.is_file():
+                return
+            if "vm:gone" in output:
+                raise Failed("The machine is no longer on Proxmox. Remove what is left, then build it again.")
+            if code or "could not start" in output:
+                raise Failed(explain(output))
+            if time.monotonic() > until:
+                raise Failed("%s did not reach the Portal within 30 minutes. Its network needs DHCP and a way out to csp.infoblox.com on port 443. "
+                             "Also check that the join token still works. Then try again." % job["name"])
+            self.wake.wait(self.pause)      # an early wake only means asking a little sooner
+            if self.closed:
+                raise Failed("")
+            self.wake.clear()
+
+    def deploy(self, job):
+        self.step(job, 0)
+        size = dict(CORES=str(job["cores"]), RAM=str(job["memory"] * 1024), DISK="%dG" % job["disk"])
+        args = ["deploy", "--no-wait", "--services=" + ",".join(job["services"])]
+        each = lambda line: self.follow(job, line)
+        if job["vmid"]:         # stopped part way: finish the same machine, never a second one
+            code, output = self.script(job, [*args, "--resume=" + job["vmid"], "--confirm=" + job["name"]], each=each, **size)
+            if "does not exist" in output:
+                code, output = self.script(job, [*args, "--vmid=" + job["vmid"], "--name=" + job["name"]], each=each, **size)
+        else:
+            code, output = self.script(job, [*args, *(["--name=" + job["name"]] if job["name"] else [])], each=each, **size)
+        if code or not (self.pending / ("%s.json" % job["vmid"])).is_file():
+            raise Failed(explain(output))
+
+    def follow(self, job, line):
+        """The five steps, read from what the scripts say."""
+        match = re.match(r">> allocated VMID (\d+)", line)
+        if match:
+            self.put(job, vmid=match[1], name=job["name"] or "%s-%s" % (self.hub.owner(), match[1]))
+        for n, start in ((1, ">> 3/6"), (2, ">> 5/6"), (3, ">> registered."), (4, ">> starting services")):
+            if line.startswith(start):
+                self.step(job, n)
+        if line.startswith("!! rename failed"):
+            self.put(job, text="It works, but it kept a temporary name in the Portal.")
+
+    def do_start(self, job):
+        code, output = self.script(job, ["deploy", "--resume=" + job["vmid"], "--no-wait", "--services=none", "--confirm=" + job["name"]])
+        if code:
+            raise Failed(explain(output))
+        (self.pending / (job["vmid"] + ".json")).unlink(missing_ok=True)      # it joined long ago: nothing to wait for
+
+    def do_remove(self, job):
+        code, output = self.script(job, ["teardown", job["vmid"], "--confirm=" + job["name"]])
+        if code or ("DONE." not in output and "Nothing to tear down" not in output):
+            raise Failed(explain(output, "The removal stopped part way. Try again: it goes on where it stopped."))
+        (self.pending / (job["vmid"] + ".json")).unlink(missing_ok=True)
+        with self.lock:
+            self.jobs = [j for j in self.jobs if j is job or j["vmid"] != job["vmid"]]
+            self.save()

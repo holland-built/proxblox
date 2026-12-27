@@ -7,10 +7,10 @@ from urllib.parse import urlsplit
 
 APP = Path(__file__).resolve().parent
 ROOT = APP.parent
-sys.path.insert(0, str(ROOT / "scripts"))
-import portal, site_retag
+sys.path[:0] = [str(APP), str(ROOT / "scripts")]
+import hosts, portal, site_retag
 
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
          "/style.css": ("web/style.css", "text/css"), "/icon.svg": ("icon.svg", "image/svg+xml"),
          "/inter.woff2": ("web/inter.woff2", "font/woff2")}
@@ -30,6 +30,8 @@ SECRET = re.compile(r"\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re
 FIELDS = dict.fromkeys("step state text id run name region server ip job when what call space zone block".split(), str)
 FIELDS.update(done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
 MAX_CSV = 512 * 1024
+HOST_JOBS = {"host-settings": "save_settings", "host-build": "build", "host-start": "turn_on", "host-remove": "remove",
+             "host-again": "again", "host-dismiss": "dismiss"}
 
 
 def clean(value, hide):
@@ -87,6 +89,8 @@ HINTS = dict(name="Use letters, digits, dots or hyphens, without spaces.", owner
              where="Give the full name, such as example.com or the IP space.", space="Give the name of an IP space.",
              address="Give the first address and size, such as 192.0.2.0/24.", value="Check this value.",
              range="Give the first and last address, such as 192.0.2.10-192.0.2.40.",
+             user="Use the login name on Proxmox, such as root.", pool="Give the storage's name, such as local-zfs.",
+             bridge="Give the bridge's name, such as vmbr0.",
              under="Use the first address and size, such as 192.0.2.0/24.",
              domains="Give domains like example.com, one per line.", ticket="Use letters, digits, hyphens or underscores.")
 
@@ -240,11 +244,26 @@ class Hub(ThreadingHTTPServer):
             self.env["PYTHONPATH"] = str(APP)
         save(root / "version", VERSION + "\n")
         super().__init__(address, Handler)
+        self.hosts = hosts.Hosts(self, root, self.key)
+
+    def server_close(self):
+        super().server_close()
+        self.hosts.close()
+
+    def settings(self):
+        """config.env, as this app writes it: one NAME=value on a line, no quotes."""
+        lines = self.config.read_text().splitlines() if self.config.is_file() else []
+        return dict(line.split("=", 1) for line in lines if "=" in line)
+
+    def save_settings(self, **change):
+        """Every value was checked against a strict pattern, because the scripts read this file as shell."""
+        save(self.config, "".join("%s=%s\n" % pair for pair in dict(self.settings(), **change).items()))
 
     def owner(self):
-        if self.config.is_file():
-            return self.config.read_text().strip().partition("=")[2]
-        return ""
+        return self.settings().get("OWNER", "")
+
+    def ask(self, path):
+        return portal.call("GET", path, credential=self.credential())[1]
 
     def credential(self):
         if self.practice:
@@ -332,6 +351,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True})
         if path == "/api/state":
             return self.reply(200, self.server.state())
+        if path == "/api/hosts":
+            return self.reply(200, self.server.hosts.state())
+        if path == "/api/host-list":
+            if not self.server.owner() or not self.server.hosts.setup()["ready"]:
+                return self.reply(200, dict(hosts=[], next="", problem=""))
+            return self.reply(200, self.server.hosts.list())
         if path in FILES:
             name, kind = FILES[path]
             try:
@@ -361,7 +386,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(415, "Send JSON.")
         action = self.path.removeprefix("/api/")
         if not self.path.startswith("/api/") or action not in (
-                "owner", "files", "plan", "start", "runs", "history", "clear", "check", "servers", "compare"):
+                "owner", "files", "plan", "start", "runs", "history", "clear", "check", "servers", "compare", *HOST_JOBS):
             return self.error(404, "Not found.")
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -376,6 +401,18 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             return self.error(400, "The request was not understood.")
         hub = self.server
+        if action in HOST_JOBS:         # these answer at once and work on in the background, next to a demo
+            try:
+                if not hub.owner():
+                    raise ValueError("Give your initials first.")
+                if action != "host-settings" and not hub.practice and not hub.credential():
+                    raise ValueError(HELP)
+                with hub.hosts.running:
+                    return self.reply(200, getattr(hub.hosts, HOST_JOBS[action])(body, field))
+            except ValueError as e:
+                return self.error(400, str(e), getattr(e, "name", ""))
+            except OSError:
+                return self.error(500, "Could not use the app's data folder.")
         if not hub.busy.acquire(False):
             return self.error(409, "A job is still running. Wait for it to finish.")
         try:
@@ -388,7 +425,9 @@ class Handler(BaseHTTPRequestHandler):
                                       cwd=ROOT, capture_output=True)
                 if test.returncode:
                     return self.error(400, "Use your own initials or login, starting and ending with a letter or digit.")
-                save(hub.config, "OWNER=" + owner + "\n")
+                if hub.owner() not in ("", owner) and not hub.hosts.rename():
+                    return self.error(400, "Remove your hosts first. Your name is part of each one.")
+                hub.save_settings(OWNER=owner)
                 return self.reply(200, dict(owner=owner))
             if action == "files":
                 if body:
@@ -498,6 +537,7 @@ if __name__ == "__main__":
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        http.hosts.close()
         sys.exit(0)
 
     signal.signal(signal.SIGTERM, stop)

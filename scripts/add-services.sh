@@ -27,7 +27,7 @@ case "$SERVICES" in
   ""|none) echo "!! no services requested — nothing to do" >&2; exit 1 ;;
 esac
 
-TF=$HERE/terraform
+TF=${NIOSX_TF_DIR:-$HERE/terraform}
 SEC=${NIOSX_SECRETS:-$TF/secrets.auto.tfvars}
 # One file, read by this script AND by Terraform: the override sets both.
 JSON=${NIOSX_HOSTS_JSON:-$TF/niosx_hosts.json}

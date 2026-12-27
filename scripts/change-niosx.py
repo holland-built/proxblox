@@ -612,7 +612,7 @@ def runs(c):
             entry = dict(job=job, run=run["run"], made=len(run["made"]), when=time.strftime("%Y-%m-%d %H:%M:%S", stamp),
                          what=what, at=int(created), call=run.get("demo", ""), state=run["status"],
                          text=site_end.describe(run), space=run.get("space", ""), zone=run.get("zone", ""),
-                         block=run.get("block", ""))
+                         block=run.get("block", ""), server=run.get("server", ""))
             entries.append((created, entry))
         except (Stop, KeyError, ValueError, TypeError, AttributeError, OverflowError):
             FINAL["text"] = "Some run records could not be read. The list may be incomplete."

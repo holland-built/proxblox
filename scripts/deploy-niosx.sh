@@ -40,6 +40,8 @@ Portal, rename it, and start the services you pick. ~5-10 min, no console.
   --services LIST   e.g. dns,dhcp   (omit = prompt with your tenant's list)
   --services none   build the VM only, start nothing
   --resume VMID     finish a VM this tool half-built (see README > Resume)
+  --confirm NAME    with --resume and no terminal: the VM's exact name, for a VM
+                    that is known only by its name
   --no-wait         build and start it, then exit — do not wait ~5 min for it
                     to register and for its services to come up. Track it with
                     ./niosx check, finish it with ./niosx check <vmid> --finish
@@ -85,7 +87,7 @@ CORES=${CORES:-3}                                       # Infoblox floor = 3 vCP
 DISK=${DISK:-64G}                                       # Infoblox floor = 64 GB (thin)
 
 # ---- flags (before positionals) ----
-SERVICES=""; OPT_VMID=""; OPT_NAME=""; OPT_TOKEN=""; RESUME=""; NOWAIT=""
+SERVICES=""; OPT_VMID=""; OPT_NAME=""; OPT_TOKEN=""; RESUME=""; NOWAIT=""; OPT_CONFIRM=""
 ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -106,6 +108,8 @@ while [ $# -gt 0 ]; do
       if [ $# -ge 2 ]; then case "$2" in [0-9]*) OPT_VMID=$2; shift ;; esac; fi
       shift ;;
     --resume=*) RESUME=1; OPT_VMID=${1#*=}; shift ;;
+    --confirm) [ $# -ge 2 ] || { echo "!! --confirm needs the exact name of the VM" >&2; exit 1; }; OPT_CONFIRM=$2; shift 2 ;;
+    --confirm=*) OPT_CONFIRM=${1#*=}; shift ;;
     --no-wait|--nowait|--detach) NOWAIT=1; shift ;;
     -h|--help)    usage; exit 0 ;;
     --)           shift; while [ $# -gt 0 ]; do ARGS+=("$1"); shift; done ;;
@@ -116,10 +120,14 @@ done
 if [ ${#ARGS[@]} -gt 0 ]; then set -- "${ARGS[@]}"; else set --; fi
 
 # ---- preflight: fail before shipping a multi-GB image ----
-for t in ssh rsync curl python3; do
+# IMG="proxmox:auto" or "proxmox:<file name>" uses an image that is already on
+# the Proxmox host, so nothing is uploaded and this machine needs no copy.
+IMG_ON_PVE=""; TOOLS="ssh rsync curl python3"
+case "$IMG" in proxmox:*) IMG_ON_PVE=${IMG#proxmox:}; IMG_ON_PVE=${IMG_ON_PVE:-auto}; TOOLS="ssh curl python3" ;; esac
+for t in $TOOLS; do
   command -v "$t" >/dev/null 2>&1 || { echo "!! missing required tool: $t (see README > Prerequisites)" >&2; exit 1; }
 done
-[ -f "$IMG" ] || { echo "!! qcow2 not found: $IMG   (set IMG in config.env)" >&2; exit 1; }
+[ -n "$IMG_ON_PVE" ] || [ -f "$IMG" ] || { echo "!! qcow2 not found: $IMG   (set IMG in config.env)" >&2; exit 1; }
 
 VMID=${OPT_VMID:-${1:-}}                                # --vmid or arg1; empty => auto-allocate (never reuse)
 NAME=${OPT_NAME:-${2:-}}                                # --name or arg2; default <OWNER>-<VMID>
@@ -327,7 +335,9 @@ if [ -n "$RESUME" ]; then
   fi
   if [ "$HAS_SEED" != 1 ]; then
     # matched by name only — make a human agree before we start changing it
-    if [ -t 0 ]; then
+    if [ -n "$OPT_CONFIRM" ]; then           # no terminal, but the exact name was given
+      [ "$OPT_CONFIRM" = "$NAME" ] || { echo "!! --confirm '$OPT_CONFIRM' is not this VM's name ($NAME). Nothing changed." >&2; exit 2; }
+    elif [ -t 0 ]; then
       printf 'Resume this VM? [y/N]: '; read -r yn || yn=""
       case "$yn" in y|Y|yes|YES) ;; *) echo "Aborted — nothing changed."; exit 2 ;; esac
     else
@@ -336,6 +346,24 @@ if [ -n "$RESUME" ]; then
       exit 2
     fi
   fi
+fi
+
+# ---- the image that is already on Proxmox: find it before an id is used up ----
+if [ -n "$IMG_ON_PVE" ] && [ "$NEED_IMAGE" = 1 ]; then
+  if [ "$IMG_ON_PVE" = auto ]; then
+    BASENAME=$(ssh "$PVE" "$PVE_SUDO bash -c 'ls -1v $REMOTE/NIOS-X*.qcow2 2>/dev/null | tail -1'")
+    BASENAME=${BASENAME##*/}
+  else
+    BASENAME=$IMG_ON_PVE
+  fi
+  case "$BASENAME" in *[!A-Za-z0-9._-]*)
+    echo "!! the image name \"$BASENAME\" may only have letters, digits, dot, hyphen and underscore" >&2; exit 1 ;;
+  esac
+  if [ -z "$BASENAME" ] || ! ssh "$PVE" "$PVE_SUDO test -f $REMOTE/$BASENAME"; then
+    echo "!! no NIOS-X image on Proxmox in $REMOTE" >&2
+    echo "   Download the NIOS-X On-Prem QCOW2 from the Portal and copy it there." >&2; exit 1
+  fi
+  echo ">> image on Proxmox: $BASENAME"
 fi
 
 # ---- allocate VMID: never-reuse high-water mark on the Proxmox host ----
@@ -412,7 +440,9 @@ print(len(r) if isinstance(r, list) else (0 if r is None else "?"))' 2>/dev/null
   fi
 fi
 
-if [ "$NEED_IMAGE" = 1 ]; then
+if [ "$NEED_IMAGE" = 1 ] && [ -n "$IMG_ON_PVE" ]; then
+  echo ">> 1/6  image already on Proxmox — nothing to upload"
+elif [ "$NEED_IMAGE" = 1 ]; then
   echo ">> 1/6  Ship image local -> Proxmox"
   ssh "$PVE" "$PVE_SUDO mkdir -p $REMOTE"
   rsync -aP ${PVE_SUDO:+--rsync-path="$PVE_SUDO rsync"} "$IMG" "$PVE:$REMOTE/$BASENAME"

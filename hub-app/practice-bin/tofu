@@ -1,0 +1,3 @@
+#!/bin/sh
+# Practice only: the pretend tofu.
+exec python3 -I -S "$(dirname "$0")/../practice_host.py" tofu "$@"
