@@ -111,6 +111,8 @@ def curl(folder, args):
     log(folder, "curl %s %s" % (method, url.rpartition("/v1/")[2]))
     if any(word and word in url for word in os.getenv("LAB_PORTAL_FAILS", "").split(",")):
         code = 500
+    elif any(word and word in url for word in os.getenv("LAB_PORTAL_ODD", "").split(",")):
+        body = dict(message="try later")            # 200, but not a list and not the bare {} that means nothing found
     else:
         with World(folder) as world:
             hosts, services = world["hosts"], world["services"]
@@ -123,7 +125,7 @@ def curl(folder, args):
                 body = dict(results=rows) if rows else {}
             elif "/detail_services" in url:
                 rows = [dict(id=i, name=s["name"], service_type=s["type"], composite_state=s["state"], pool=dict(pool_id=s["pool"]),
-                             hosts=[dict(id=k) for k, h in hosts.items() if h["pool"] == s["pool"]]) for i, s in services.items()]
+                             hosts=[dict(id=k) for k in s.get("hosts") or [k for k, h in hosts.items() if h["pool"] == s["pool"]]]) for i, s in services.items()]
                 rows = [r for r in rows if not want or r["pool"]["pool_id"] == want[2]]
                 body = dict(results=rows) if rows else {}
             elif url.endswith("/services"):

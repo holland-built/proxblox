@@ -230,6 +230,109 @@ class Ownership(unittest.TestCase):
         self.assertEqual(list(self.tf.iterdir()), [])
         self.assertEqual(self.world(), dict(vms={}, hosts={}, services={}, state={}))
 
+    # ---- the second outside check ----
+    def test_the_mac_is_read_with_the_build_id(self):
+        """The machine is swapped between the check of the build ID and the next look at it."""
+        self.build()
+        self.change(lambda w: w["hosts"].update(other=dict(mac="02:00:5e:00:53:01", name="somebody-1", pool="other", status="online")))
+        self.before("qm-config", "pass\n(folder / 'before/qm-config').write_text('with World(folder) as world: "
+                                 "world[\"vms\"][\"201\"].update(net0=\"virtio=02:00:5E:00:53:01,bridge=vmbr0\")')")
+        self.run_it("add", "201", "tester-201", "ntp", code=None)
+        self.assertEqual(self.world()["hosts"]["other"]["name"], "somebody-1")
+        self.assertEqual({s["pool"] for s in self.world()["services"].values()}, {"pool201"})
+
+    def journal(self):
+        return json.loads((self.root / "teardown/201.json").read_text())
+
+    def test_a_retry_checks_which_machine_the_removal_was_about(self):
+        self.build()
+        plan, record = self.plan(), json.loads((self.root / "builds/201.json").read_text())
+        self.assertIn("still on this host", self.remove(plan, code=3, LAB_SLOW_PORTAL="1"))
+        self.assertEqual((self.journal()["build"], self.journal()["host"]), (record["build"], record["host"]))
+        # Everything looks the same, down to the MAC address, but it is another build.
+        new = "f" * 32
+        (self.root / "builds/201.json").write_text(json.dumps(dict(record, build=new)))
+        self.change(lambda w: (w["services"].clear(), w["vms"]["201"].update(description="Proxblox build " + new)))
+        before = self.world()
+        self.assertIn("not what the preview showed", self.remove(plan, code=2))
+        self.assertEqual(self.world(), before)
+
+    def test_a_retry_without_the_record(self):
+        self.build()
+        plan = self.plan()
+        self.remove(plan, code=3, LAB_SLOW_PORTAL="1")
+        (self.root / "builds/201.json").unlink()
+        self.change(lambda w: w["services"].clear())
+        (self.lab / "machine-id").write_text("b" * 32)
+        self.assertIn("another Proxmox", self.remove(plan, code=2))
+        (self.lab / "machine-id").write_text("a" * 32)
+        self.remove(plan)
+        self.assertEqual(self.world(), dict(vms={}, hosts={}, services={}, state={}))
+
+    def test_an_answer_without_a_list_is_a_failed_look(self):
+        self.build(ready=False)
+        self.run_it("check", "201", "--finish")
+        for part in ("detail_services", "detail_hosts"):
+            self.assertIn("could not ask the Portal", self.run_it("check", "201", "--finish", LAB_PORTAL_ODD=part))
+        self.assertIn("READY 201", self.run_it("check", "201", "--finish"))
+        plan, before = self.plan(), self.world()
+        for part in ("detail_services", "detail_hosts"):
+            self.assertIn("lookup failed", self.run_it("teardown", "201", "--dry-run", code=2, LAB_PORTAL_ODD=part))
+            self.remove(plan, code=2, LAB_PORTAL_ODD=part)
+        self.assertEqual(self.world(), before)
+
+    def test_only_services_of_this_host_count(self):
+        self.build(ready=False)
+        self.run_it("check", "201", "--finish")
+        self.change(lambda w: w["services"]["s-tester-201-dns"].update(hosts=["another"]))
+        self.assertIn("still waiting for dns", self.run_it("check", "201", "--finish"))
+        self.change(lambda w: w["services"]["s-tester-201-dns"].pop("hosts"))
+        self.assertIn("READY 201", self.run_it("check", "201", "--finish"))
+
+    def test_the_seed_of_a_newer_machine_stays(self):
+        self.build()
+        plan, seed = self.plan(), self.lab / "vz/template/iso/seed-niosx-201.iso"
+        later = ("with World(folder) as world: world['vms']['201'] = dict(name='new', description='', status='stopped', net0='')\n"
+                 "(folder / 'vz/template/iso/seed-niosx-201.iso').write_text('the new one')")
+        self.before("qm-destroy", "pass\n(folder / 'before/ssh-me@lab.invalid').write_text(%r)" % later)
+        out = self.remove(plan)
+        self.assertTrue(seed.exists(), "the newer machine lost its start disk")
+        self.assertEqual(seed.read_text(), "the new one")
+        self.assertIn("seed is left alone", out)
+        self.assertIn("201", self.world()["vms"])
+
+    def test_a_token_that_stays_on_the_seed(self):
+        self.build(ready=False)
+        seed, bad = self.lab / "vz/template/iso/seed-niosx-201.iso", self.lab / "bin/genisoimage"
+        good = bad.read_text()
+        bad.write_text("#!/bin/sh\nexit 1\n")
+        for _ in range(2):
+            self.assertNotIn("READY", self.run_it("check", "201", "--finish"))
+        self.assertIn("TOKEN LEFT 201", self.run_it("check", "201", "--finish"))
+        self.assertIn(TOKEN, seed.read_text())
+        self.assertTrue((self.root / "pending/201.json").exists())
+        bad.write_text(good)
+        self.assertIn("READY 201", self.run_it("check", "201", "--finish"))
+        self.assertNotIn(TOKEN, seed.read_text())
+
+    def test_a_build_that_waits_does_not_call_that_done(self):
+        bad = self.lab / "bin/genisoimage"
+        good = bad.read_text()
+        self.before("qm-start", "pass\n(folder / 'bin/genisoimage').write_text('#!/bin/sh\\nexit 1\\n')")
+        out = self.run_it("deploy", "--services", "dns", code=4)
+        self.assertNotIn("DONE", out)
+        self.assertIn("./niosx add 201 tester-201 dns", out)
+        bad.write_text(good)
+        self.run_it("add", "201", "tester-201", "dns")
+        self.assertNotIn(TOKEN, (self.lab / "vz/template/iso/seed-niosx-201.iso").read_text())
+
+    def test_turn_on_without_a_token(self):
+        self.build()
+        self.change(lambda w: w["vms"]["201"].update(status="stopped"))
+        (self.root / "token").unlink()
+        self.run_it("deploy", "--resume=201", "--no-wait", "--services=none", "--confirm=tester-201")
+        self.assertEqual(self.world()["vms"]["201"]["status"], "running")
+
     # ---- 8: ready means ready ----
     def test_not_ready_before_it_runs(self):
         self.run_it("deploy", "--no-wait", "--services", "dns,ntp")

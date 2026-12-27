@@ -182,12 +182,13 @@ REC
 
 # Bash for Proxmox that stops unless VM $1 is the one on record. It goes in front
 # of every step that changes the VM, in the same script. Sets mac for that script.
+# No grep -q here: it stops reading early, which fails the pipe, and then our own VM looks like a stranger's.
 niosx_guard() {
   [ -n "$B_ID" ] || return 0
   cat <<GUARD
 own=\$(qm config $1 2>/dev/null) || { echo "!! VM $1 does not exist" >&2; exit 9; }
 mac=\$(printf '%s\n' "\$own" | sed -nE 's/^net0:.*virtio=([0-9A-Fa-f:]{17}).*/\1/p' | tr 'A-Z' 'a-z')
-if ! printf '%s\n' "\$own" | grep -Eq '^description: .*Proxblox build $B_ID' ||
+if ! printf '%s\n' "\$own" | grep -E '^description: .*Proxblox build $B_ID' >/dev/null ||
    [ "\$mac" != "${B_MAC:-\$mac}" ] || [ "\$(cat /etc/machine-id)" != "${B_HOST:-\$(cat /etc/machine-id)}" ]; then
   echo "!! VM $1 is not the machine this tool built. Left alone." >&2; exit 9
 fi
@@ -244,11 +245,28 @@ SEED
 }
 
 # The join token is only read at first boot. Once the host has joined, write the
-# seed again without it. Not fatal: teardown removes the seed as well.
+# seed again without it. Nothing to do when it is off already. Fails when it may still be there.
 niosx_drop_token() {        # VMID NAME, after niosx_own
+  local iso=/var/lib/vz/template/iso/seed-niosx-$1.iso
   [ -n "$GUARD" ] || return 0
-  { echo 'set -eu'; printf '%s\n' "$GUARD"; niosx_seed "$1" "$2" ""; } | ssh "$PVE" "$PVE_SUDO bash -s" ||
-    echo "!! the join token is still on the seed disk of VM $1; teardown removes it" >&2
+  { echo 'set -eu'; printf '%s\n' "$GUARD" "[ -e $iso ] || exit 0" "has=0; grep -aq jointoken $iso || has=\$?" '[ "$has" != 1 ] || exit 0'
+    niosx_seed "$1" "$2" ""; } | ssh "$PVE" "$PVE_SUDO bash -s" ||
+    { echo "!! the join token is still on the seed disk of VM $1" >&2; return 1; }
+}
+
+# What a Portal list holds, as JSON on one line. Reads "body, newline, HTTP code". Nothing found
+# comes back as a bare {}. Any other answer without a list is a failed look, not an empty one.
+niosx_results() {
+  python3 -c '
+import json, sys
+body, _, code = sys.stdin.read().rpartition("\n")
+try:
+    data = json.loads(body)
+    rows = [] if data == {} else data["results"]
+    assert code.strip() == "200" and isinstance(rows, list) and all(isinstance(r, dict) for r in rows)
+except (ValueError, KeyError, TypeError, AssertionError):
+    sys.exit(1)
+print(json.dumps(rows))'
 }
 
 # The services on one Portal host: id|type|state|name|host ids, one per line.
@@ -256,11 +274,9 @@ niosx_drop_token() {        # VMID NAME, after niosx_own
 # it takes the bare pool id. Fails on anything but a clear answer.
 niosx_services() {          # POOL
   NIOSX_MAX_TIME=40 niosx_get -G --data-urlencode "_filter=pool_id==\"$1\"" --data-urlencode "_limit=500" \
-      "$CSP/api/infra/v1/detail_services" | python3 -c '
+      "$CSP/api/infra/v1/detail_services" | niosx_results | python3 -c '
 import json, sys
-body, _, code = sys.stdin.read().rpartition("\n")
-rows = json.loads(body).get("results") or [] if code == "200" else sys.exit(1)
-for s in rows:
+for s in json.load(sys.stdin):
     print("|".join([s["id"].rsplit("/", 1)[-1], s["service_type"], s.get("composite_state") or "?", s.get("name") or "?",
                     ",".join(h["id"].rsplit("/", 1)[-1] for h in s.get("hosts") or [])]))' 2>/dev/null
 }

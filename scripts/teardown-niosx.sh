@@ -84,7 +84,7 @@ JOURNAL=$JOURNAL_DIR/$VMID.json
 # A journal file only exists between the first destructive step and the last
 # one, so finding one here means a previous teardown of this VMID was
 # interrupted. Say what it recorded — every step below is safe to re-run.
-J_LABEL=""; J_MAC=""; J_ID=""; J_POOL=""; J_PLAN=""; J_SERVICES=""; J_CONFIRM=""
+J_LABEL=""; J_MAC=""; J_ID=""; J_POOL=""; J_PLAN=""; J_SERVICES=""; J_CONFIRM=""; J_BUILD=""; J_HOST=""
 if [ -f "$JOURNAL" ]; then
   echo "!! a previous teardown of VMID $VMID did not finish" >&2
   python3 - "$JOURNAL" >&2 <<'PY'
@@ -102,12 +102,12 @@ print("   journal : %s" % path)
 PY
   echo "   Continuing now finishes whatever is left; each step re-runs safely." >&2
   echo >&2
-  IFS='|' read -r J_LABEL J_MAC J_ID J_POOL J_PLAN J_SERVICES J_CONFIRM <<EOF1
+  IFS='|' read -r J_LABEL J_MAC J_ID J_POOL J_PLAN J_SERVICES J_CONFIRM J_BUILD J_HOST <<EOF1
 $(python3 -c '
 import json,sys
 try: d=json.load(open(sys.argv[1]))
 except Exception: d={}
-print("|".join(str(d.get(k) or "") for k in ("label","mac","csp_id","pool","plan","services","confirm")))' "$JOURNAL")
+print("|".join(str(d.get(k) or "") for k in ("label","mac","csp_id","pool","plan","services","confirm","build","host")))' "$JOURNAL")
 EOF1
 fi
 
@@ -128,6 +128,12 @@ ssh -o BatchMode=yes -o ConnectTimeout=10 "$PVE" true >/dev/null 2>&1 \
   || { echo "!! cannot ssh to $PVE — refusing to guess whether VM $VMID exists" >&2; exit 2; }
 # "Not here" on another Proxmox does not mean gone.
 niosx_build_load "$VMID" || exit 2
+if [ -z "$B_ID" ] && [ -n "$J_BUILD" ]; then            # only the journal still knows which machine it was
+  B_ID=$J_BUILD; B_NAME=${J_LABEL:0:63}; B_MAC=$J_MAC; B_HOST=$J_HOST
+  niosx_build_save "$VMID" "$B_ID" "$B_NAME" "$B_MAC" "$B_HOST"
+elif [ "$B_ID|$B_HOST" != "$J_BUILD|$J_HOST" ]; then     # the journal is about another machine with this number
+  J_LABEL=""; J_MAC=""; J_ID=""; J_POOL=""; J_PLAN=""; J_SERVICES=""; J_CONFIRM=""
+fi
 niosx_same_host "$VMID" || exit 2
 if VMCONF=$(ssh "$PVE" "$PVE_SUDO qm config $VMID" 2>&1); then
   VM_NAME=$(printf '%s\n' "$VMCONF" | sed -n 's/^name: //p')
@@ -137,6 +143,7 @@ if VMCONF=$(ssh "$PVE" "$PVE_SUDO qm config $VMID" 2>&1); then
   VM_STATUS=$(ssh "$PVE" "$PVE_SUDO qm status $VMID" 2>/dev/null | awk '{print $2}') || VM_STATUS=unknown
   [ -n "$MAC" ] || { echo "!! could not read a net0 MAC for VM $VMID — refusing" >&2; exit 2; }
   niosx_own "$VMID" || exit 2
+  [ -z "$B_ID" ] || MAC=$B_MAC              # read together with the check of which machine it is
 elif printf '%s' "$VMCONF" | grep -q 'does not exist'; then
   VM_GONE=1; VM_NAME=""; MAC=${B_MAC:-$J_MAC}; GUARD=""; VM_LOCK=""; VM_ISO=""; VM_STATUS="does not exist"
 else
@@ -157,16 +164,9 @@ niosx_check_label "$LABEL" "host name"
 csp_lookup() {  # $1 = filter expression; prints ERR on any failure
   out=$(NIOSX_MAX_TIME=40 niosx_get -G \
         --data-urlencode "_filter=$1" "$CSP/api/infra/v1/detail_hosts" 2>/dev/null) || { printf 'ERR'; return 0; }
-  printf '%s' "$out" | python3 -c '
+  printf '%s' "$out" | niosx_results | python3 -c '
 import sys,json
-raw=sys.stdin.read().rsplit("\n",1)
-if len(raw)!=2 or raw[1].strip()!="200": print("ERR"); raise SystemExit
-try: d=json.loads(raw[0])
-except Exception: print("ERR"); raise SystemExit
-if not isinstance(d,dict): print("ERR"); raise SystemExit
-# no match at all comes back as a bare {}: zero hosts, not a failed query
-r=d.get("results") or []
-if not isinstance(r,list): print("ERR"); raise SystemExit
+r=json.load(sys.stdin)
 h=r[0] if r else {}
 US="\x1f"
 print(US.join([str(len(r)), h.get("id") or "", h.get("display_name") or "",
@@ -328,8 +328,8 @@ fi
 mkdir -p "$JOURNAL_DIR"; chmod 700 "$JOURNAL_DIR" 2>/dev/null || true
 [ "$RETRY" = 1 ] || python3 -c '
 import json,sys
-json.dump(dict(zip(["vmid","pve","label","mac","csp_id","pool","plan","services","confirm"],sys.argv[2:])), open(sys.argv[1],"w"), indent=2)
-' "$JOURNAL" "$VMID" "$PVE" "$LABEL" "$MAC" "$CSP_ID" "$CSP_POOL" "$PLAN" "$SERVICE_IDS" "$typed"
+json.dump(dict(zip(["vmid","pve","label","mac","csp_id","pool","plan","services","confirm","build","host"],sys.argv[2:])), open(sys.argv[1],"w"), indent=2)
+' "$JOURNAL" "$VMID" "$PVE" "$LABEL" "$MAC" "$CSP_ID" "$CSP_POOL" "$PLAN" "$SERVICE_IDS" "$typed" "$B_ID" "$B_HOST"
 # The saved plan holds the API key: a private folder of its own, gone at any exit.
 TDPLAN=$(mktemp -d "${TMPDIR:-/tmp}/niosx-plan.XXXXXX")
 trap 'rm -rf "$TDPLAN"' EXIT; trap 'exit 1' HUP INT TERM
@@ -443,8 +443,18 @@ if [ "$VM_GONE" = "0" ]; then
     || { echo "!! qm destroy failed — run it by hand on $PVE" >&2; exit 3; }
 fi
 
-# E. secrets: the seed carries the join token
-if ! ssh "$PVE" "$PVE_SUDO bash -c 'set -e; rm -f /var/lib/vz/template/iso/seed-niosx-$VMID.iso; rm -rf /tmp/niosx-seed-$VMID /tmp/niosx-seed-$VMID.*; test ! -e /var/lib/vz/template/iso/seed-niosx-$VMID.iso'"; then
+# E. secrets: the seed carries the join token. Our VM is gone by now, so one with
+# this number is a newer one, and the seed is its own. Making a VM takes the same lock.
+# shellcheck disable=SC2087   # deliberate: the VMID is expanded locally
+if ! ssh "$PVE" "$PVE_SUDO bash -s" <<EOF
+set -eu
+mkdir -p /etc/niosx; exec 9>/etc/niosx/.vmid.lock; flock 9
+if qm status $VMID >/dev/null 2>&1; then echo ">> VM $VMID is a new machine by now; its seed is left alone"; exit 0; fi
+rm -f /var/lib/vz/template/iso/seed-niosx-$VMID.iso
+rm -rf /tmp/niosx-seed-$VMID /tmp/niosx-seed-$VMID.*
+test ! -e /var/lib/vz/template/iso/seed-niosx-$VMID.iso
+EOF
+then
   echo "!! could not remove the seed for $VMID — IT CONTAINS YOUR JOIN TOKEN." >&2
   echo "   Run: ssh $PVE $PVE_SUDO bash -c 'rm -f /var/lib/vz/template/iso/seed-niosx-$VMID.iso; rm -rf /tmp/niosx-seed-$VMID'" >&2
   exit 3

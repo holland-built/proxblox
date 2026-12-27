@@ -465,6 +465,7 @@ if [ "$NEED_CREATE" = 1 ]; then
   # shellcheck disable=SC2087   # deliberate: these values are expanded locally
   ssh "$PVE" "$PVE_SUDO bash -s" <<EOF
 set -euo pipefail
+mkdir -p /etc/niosx; exec 9>/etc/niosx/.vmid.lock; flock 9
 if qm status $VMID >/dev/null 2>&1; then
   echo "!! VMID $VMID appeared since the preflight check — aborting." >&2; exit 1
 fi
@@ -496,7 +497,8 @@ else
   echo ">> 3/6  disk already imported — skipped"
 fi
 
-if [ -n "$JOINTOKEN" ]; then
+# With its seed attached a VM needs no token from here: it is on the seed, or the host joined long ago.
+if [ -n "$JOINTOKEN" ] || [ "$NEED_SEED" = 0 ]; then
   if [ "$NEED_SEED" = 1 ]; then
     echo ">> 4/6  Build cloud-init join seed + attach (auto-register to CSP)"
     # shellcheck disable=SC2087   # deliberate: these values are expanded locally

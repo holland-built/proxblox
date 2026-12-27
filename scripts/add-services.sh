@@ -59,12 +59,15 @@ fi
 
 niosx_own "$VMID" || exit 1
 
-# MAC of the VM (explicit failure, not masked by pipefail)
-if ! VMCONF=$(ssh "$PVE" "$PVE_SUDO qm config $VMID" 2>&1); then
+# MAC of the VM, as read by the same script that checked which machine it is.
+# Without a build ID: read here (explicit failure, not masked by pipefail)
+if [ -n "$B_ID" ]; then MAC=$B_MAC
+elif ! VMCONF=$(ssh "$PVE" "$PVE_SUDO qm config $VMID" 2>&1); then
   echo "!! could not read config for VM $VMID on $PVE:" >&2
   printf '%s\n' "$VMCONF" >&2; exit 1
+else
+  MAC=$(printf '%s\n' "$VMCONF" | sed -nE 's/^net0:.*virtio=([0-9A-Fa-f:]{17}).*/\1/p' | tr 'A-Z' 'a-z')
 fi
-MAC=$(printf '%s\n' "$VMCONF" | sed -nE 's/^net0:.*virtio=([0-9A-Fa-f:]{17}).*/\1/p' | tr 'A-Z' 'a-z')
 [ -n "$MAC" ] || { echo "!! no net0 MAC found for VM $VMID" >&2; exit 1; }
 
 # one server-side filtered lookup — returns id + pool for this host only
@@ -94,7 +97,7 @@ EOF2
 done
 [ -n "${POOL:-}" ] || { echo "!! timed out waiting for VM $VMID to register in CSP" >&2; exit 1; }
 echo ">> registered. pool_id = infra/pool/$POOL"
-niosx_drop_token "$VMID" "$LABEL"
+niosx_drop_token "$VMID" "$LABEL" || true    # tried again below
 
 # Rename away from the generated ZTP name. PATCH returns 501; PUT needs pool_id.
 if [ -n "${HOSTID:-}" ]; then
@@ -129,3 +132,5 @@ PY
 echo ">> starting services on $LABEL: $SERVICES"
 cd "$TF"
 tofu apply -auto-approve
+niosx_drop_token "$VMID" "$LABEL" || {
+  echo "!! the services are started, but that last step is not done. Run this again: ./niosx add $VMID $LABEL $SERVICES" >&2; exit 4; }

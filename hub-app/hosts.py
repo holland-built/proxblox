@@ -233,7 +233,10 @@ class Hosts:
         with self.listing:
             if not (self.last and self.last[0] > asked):
                 self.last = time.monotonic(), self.read()
-            return self.last[1]
+            now = self.last[1]
+        # The numbers that hosts still waiting for their turn were shown with are spoken for.
+        shown = [int(n) + 1 for n in (job.get("shown", "").rpartition("-")[2] for job in self.active() if not job["name"]) if n.isdigit()]
+        return dict(now, next=str(max([int(now["next"]), *shown])) if now["next"] else "")
 
     def read(self):
         if self.hub.practice:
@@ -373,8 +376,6 @@ class Hosts:
         name = field(body, "name", r"[A-Za-z0-9-]{1,63}", True)
         if name and not re.fullmatch(re.escape(owner) + r"-[A-Za-z0-9]+", name):
             raise Refused("Start the name with %s- and then use only letters and digits." % owner, "name")
-        if name and any(job.get("name") == name for job in self.active()):
-            raise Refused("A host with that name is being built already.", "name")
         size = {}
         for key, low, high, what in (("cores", 3, 64, "processors"), ("memory", 4, 256, "GB of memory"), ("disk", 64, 2048, "GB of disk")):
             value = field(body, key, r"[0-9]{1,4}", True) or str(low)
@@ -382,7 +383,24 @@ class Hosts:
                 raise Refused("Use %d to %d %s." % (low, high, what), key)
             size[key] = int(value)
         self.need_setup()
-        return self.add(kind="build", request=request, name=name, services=sorted(set(services), key=list(offered).index), **size)
+        shown = "" if name else field(body, "shown", r"[A-Za-z0-9-]{1,63}", True)
+        self.check_free(name or shown)
+        return self.add(kind="build", request=request, name=name, shown=shown, services=sorted(set(services), key=list(offered).index), **size)
+
+    def check_free(self, name):
+        """One host per name, also when a second tab or a page that was loaded again asks. shown: the name the page
+        suggested, for a host that only gets its number when its turn comes."""
+        if not name:
+            return
+        if any(name in (job["name"], job.get("shown")) for job in self.active() if job["kind"] == "build"):
+            raise Refused("%s is being built already. Type another name for one more host." % name, "name")
+        if any(self.record(path.stem).get("name") == name for path in self.builds.glob("*.json")):
+            now = self.list()
+            row = next((r for r in now["hosts"] if r["name"] == name), None)
+            if row and not row.get("gone"):
+                raise Refused("You have a host named %s already. Type another name for one more host." % name, "name")
+            if not row and now["problem"]:
+                raise Refused(now["problem"])
 
     def mine(self, vmid):
         """Only a machine this tool built for this person. Read again now, never taken from the page."""
@@ -440,7 +458,7 @@ class Hosts:
             if job["state"] != "failed":
                 raise Refused("That job is not stopped.")
             self.room()
-            if job["times"]:
+            if job["times"] and not job.get("built"):
                 job["times"][-1] = [time.time(), 0]
             job.update(state="queued", text="")
             self.save()
@@ -515,9 +533,18 @@ class Hosts:
         self.step(job, 2)
         until = time.monotonic() + WAIT
         while record.is_file():
-            code, output = self.script(job, ["check", job["vmid"], "--finish"], each=lambda line: self.follow(job, line))
-            if "READY %s\n" % job["vmid"] in output and not record.is_file():
+            code, output = self.script(job, ["check", job["vmid"], "--finish"], each=lambda line: self.follow(job, line), NIOSX_KEEP_PENDING="1")
+            if "READY %s\n" % job["vmid"] in output:
+                self.step(job, None)
+                self.put(job, state="done", ended=time.time())
+                if job["state"] != "done":
+                    raise Failed("")        # stopping: not saved, so the record stays and the next start looks again
+                record.unlink(missing_ok=True)
                 return
+            if "TOKEN LEFT %s\n" % job["vmid"] in output:
+                self.step(job, None)
+                self.put(job, built=True)
+                raise Failed("The host is built and running. One step is left: taking the join token off its start disk on Proxmox. Try again.")
             if "vm:gone" in output:
                 raise Failed("The machine is no longer on Proxmox. Remove what is left, then build it again.")
             if code or "could not start" in output or "Left alone." in output:

@@ -76,25 +76,26 @@ EOF2
     MAC=""; VMSTATE="gone"
   fi
 
-  if [ "$VMSTATE" != "gone" ] && ! niosx_own "$VMID"; then continue; fi
+  if [ "$VMSTATE" != "gone" ]; then
+    niosx_own "$VMID" || continue
+    [ -z "$B_ID" ] || MAC=$B_MAC            # read together with the check of which machine it is
+  fi
 
   # 2. has it registered in the tenant yet? (by MAC — the name is generated)
   PORTAL="unknown"
   if [ -n "$MAC" ] && [ -n "$KEY" ]; then
     PORTAL=$(NIOSX_MAX_TIME=25 niosx_get -G \
                --data-urlencode "_filter=mac_address==\"$MAC\"" \
-               "$CSP/api/infra/v1/detail_hosts" 2>/dev/null | sed '$d' \
+               "$CSP/api/infra/v1/detail_hosts" 2>/dev/null | niosx_results \
              | python3 -c '
 import sys,json
-try: d=json.load(sys.stdin)
-except Exception: print("unknown"); raise SystemExit
-r=d.get("results") or []            # no match at all comes back as {}
+r=json.load(sys.stdin)
 if not r: print("not yet"); raise SystemExit
 h=r[0]
-print("%s %s|%s|%s" % (h.get("display_name") or "?", h.get("ip_address") or "?", h.get("composite_status") or "?",
-                      (h.get("pool") or {}).get("pool_id") or ""))' 2>/dev/null || printf 'unknown')
+print("%s %s|%s|%s|%s" % (h.get("display_name") or "?", h.get("ip_address") or "?", h.get("composite_status") or "?",
+                      (h.get("pool") or {}).get("pool_id") or "", (h.get("id") or "").rsplit("/", 1)[-1]))' 2>/dev/null || printf 'unknown')
   fi
-  IFS='|' read -r PORTAL STATUS POOLID <<EOF3
+  IFS='|' read -r PORTAL STATUS POOLID HOSTID <<EOF3
 $PORTAL
 EOF3
 
@@ -124,11 +125,16 @@ EOF3
       if ! LIVE=$(niosx_services "$POOLID"); then echo "        could not ask the Portal which services run"; continue; fi
       waits=""; [ "$STATUS" = online ] || waits=" the host ($STATUS)"
       for s in $(printf '%s' "$WANT" | tr ',' ' '); do
-        printf '%s\n' "$LIVE" | grep -q "^[^|]*|$s|started|" || waits="$waits $s"
+        printf '%s\n' "$LIVE" | grep -E "^[^|]*\|$s\|started\|.*[|,]$HOSTID(,|\$)" >/dev/null || waits="$waits $s"
       done
       if [ -n "$waits" ]; then echo "        starting — still waiting for$waits"; continue; fi
-      [ -n "$WANT" ] || niosx_drop_token "$VMID" "$NAME"
+      if ! niosx_drop_token "$VMID" "$NAME"; then
+        echo "TOKEN LEFT $VMID"
+        echo "        built and running, but its join token is still on its start disk. Try again: ./niosx check $VMID"
+        continue
+      fi
       echo "READY $VMID"
+      if [ -n "${NIOSX_KEEP_PENDING:-}" ]; then continue; fi    # the Hub app saves the result first, then clears it
     fi
     echo "        done — clearing $rec"
     rm -f "$rec"
@@ -136,7 +142,8 @@ EOF3
   fi
   if [ "$FINISH" = 1 ]; then
     echo "        starting: $missing"
-    if "$HERE/scripts/add-services.sh" "$VMID" "$NAME" "$missing"; then
+    rc=0; "$HERE/scripts/add-services.sh" "$VMID" "$NAME" "$missing" || rc=$?
+    if [ "$rc" = 0 ] || [ "$rc" = 4 ]; then       # 4: only the join token is left, and that is tried again next time
       if [ -n "$BUILD" ]; then echo "        started — the record goes once the Portal says they run"; continue; fi
       rm -f "$rec"
       echo "        done — record cleared"
