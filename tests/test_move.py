@@ -284,10 +284,13 @@ def third(ws):
          "shown")
     same((len(said(steps, "192.0.2.52-192.0.2.55 is on site-pair")), len(said(steps, "its network is on site-pair"))),
          (1, 1), "why")
-    apply(ws)
+    steps, run = apply(ws, ok=False)
     same({i for i, h in on(ws).items() if h != before[i]}, {SUB + "2", RNG + "3"}, "only the whole one moved")
+    same([s["id"] for s in steps if s["step"] == "blocked"], [SUB + "1", RNG + "5"], "the rest is named, not called done")
     steps, last = call(ws, "plan", *LANDED, ok=False)
     assert "check" not in last, "nothing left that can move"
+    call(ws, "clear", "--run", run)
+    same(on(ws), before, "undo still puts it all back")
     setup(ws)
     steps, last = call(ws, "plan", *LANDED, "--max", "1")
     portal(ws, add={RNG + "7": pool(1, 1, PAIR, at=20)})

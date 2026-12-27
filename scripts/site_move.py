@@ -315,6 +315,9 @@ def apply(m, c):
         ok = not (fail or off or late and not chosen)
         if ok:
             m.say("verify", "ok", "Read back: %s now on %s." % (total(rows), new["name"]))
+        for oid, why in s["blocked"].items():       # held back by the plan: moved in part is not moved
+            m.say("blocked", "fail", why, oid)
+        ok = ok and not s["blocked"]
     except (Exception, KeyboardInterrupt) as error:
         m.say("move", "fail", m.words(error))
     run["status"] = "built" if ok else "partial" if run["made"] else "cleared"
