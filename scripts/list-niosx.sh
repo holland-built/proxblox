@@ -68,7 +68,9 @@ if code == "401":
 if code != "200":
     print("  (Portal unreachable)" if code == "000" else "  (Portal query failed: HTTP %s)" % code)
     raise SystemExit
-try: d=json.loads(body)
+try:
+    d=json.loads(body)
+    assert d == {} or isinstance(d["results"], list)     # a bare {} is how the Portal says: nothing found
 except Exception: print("  (Portal query failed)"); raise SystemExit
 try:
     svc=json.load(open(svc_path))

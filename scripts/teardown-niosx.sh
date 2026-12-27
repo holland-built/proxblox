@@ -211,7 +211,8 @@ fi
 
 # The services are on record under the name they were started with. The host may
 # have another one in the Portal, so find that record by the pool.
-if [ -n "$J_LABEL" ] && [ "$MAC" = "$J_MAC" ]; then LABEL=$J_LABEL
+AGAIN=0
+if [ -n "$J_LABEL" ] && [ "$MAC" = "$J_MAC" ]; then LABEL=$J_LABEL; AGAIN=1
 elif [ "$N_MATCH" = 1 ] && [ -z "$LABEL_OPT" ]; then
   BY_POOL=$(python3 -c '
 import json,sys
@@ -236,6 +237,16 @@ if ! STATE_ALL=$(cd "$TF" && tofu state list 2>&1); then
 fi
 STATE_RES=$(printf '%s\n' "$STATE_ALL" | grep -E "^bloxone_infra_service\.svc\[\"$LABEL-[A-Za-z0-9_]+\"\]$" || true)
 
+# The same ones as "address id". A name can be used again, an ID cannot.
+OWNED=$(cd "$TF" && tofu state pull 2>/dev/null | python3 -c '
+import json,sys
+wanted=sys.argv[1].splitlines()
+for r in json.loads(sys.stdin.read().strip() or "{}").get("resources") or []:
+    for i in r.get("instances") or []:
+        address="%s.svc[\"%s\"]" % (r.get("type"), i.get("index_key"))
+        if address in wanted: print(address, i["attributes"]["id"].rsplit("/",1)[-1])' "$STATE_RES") ||
+  { echo "!! could not read Terraform state — refusing" >&2; exit 2; }
+
 # What the Portal itself says runs on this host. Anything that is not ours would
 # be left behind, or was put there by somebody: stop. (Built before build IDs: as before.)
 SERVICE_IDS=""
@@ -258,6 +269,21 @@ for line in live.splitlines():
     printf '%s\n' "$STRANGE" | sed 's/^/   /' >&2; exit 2
   fi
   SERVICE_IDS=$(printf '%s\n' "$LIVE" | cut -d'|' -f1 | sort | tr '\n' ' ')
+fi
+# In a retry only what that removal had on its list goes, or what runs on this very host.
+# Anything else belongs to a newer host that got the same name.
+if [ "$AGAIN" = 1 ]; then
+  STAYS=$(printf '%s\n' "$STATE_RES" | sed '/^$/d')
+  STATE_RES=""; MINE=""
+  while read -r address id; do
+    case " $J_SERVICES $SERVICE_IDS " in *" ${id:-none} "*) ;; *) continue ;; esac
+    STATE_RES=$STATE_RES${STATE_RES:+$'\n'}$address; MINE=$MINE${MINE:+$'\n'}"$address $id"
+    STAYS=$(printf '%s\n' "$STAYS" | grep -vxF -- "$address" || true)
+  done <<EOF4
+$OWNED
+EOF4
+  OWNED=$MINE
+  [ -z "$STAYS" ] || echo ">> left alone, of a newer host with this name: $(printf '%s\n' "$STAYS" | sed 's/.*\["//; s/"\]$//' | paste -sd ' ' -)"
 fi
 PLAN=$(python3 -c 'import hashlib,sys; print(hashlib.sha256("|".join(sys.argv[1:]).encode()).hexdigest()[:32])' \
          "$VMID" "$B_ID" "$B_HOST" "$MAC" "$VM_GONE" "$CSP_ID" "$CSP_POOL" "$CSP_NAME" "$SERVICE_IDS" "$STATE_RES")
@@ -326,19 +352,22 @@ fi
 
 # ---------------- phase 3: execute (journalled, each step re-runnable) ----------------
 mkdir -p "$JOURNAL_DIR"; chmod 700 "$JOURNAL_DIR" 2>/dev/null || true
+ALL_IDS=$({ printf '%s\n' "$SERVICE_IDS" | tr ' ' '\n'; printf '%s\n' "$OWNED" | cut -d' ' -f2
+            [ "$AGAIN" = 0 ] || printf '%s\n' "$J_SERVICES" | tr ' ' '\n'; } | sed '/^$/d' | sort -u | paste -sd ' ' -)
 [ "$RETRY" = 1 ] || python3 -c '
 import json,sys
 json.dump(dict(zip(["vmid","pve","label","mac","csp_id","pool","plan","services","confirm","build","host"],sys.argv[2:])), open(sys.argv[1],"w"), indent=2)
-' "$JOURNAL" "$VMID" "$PVE" "$LABEL" "$MAC" "$CSP_ID" "$CSP_POOL" "$PLAN" "$SERVICE_IDS" "$typed" "$B_ID" "$B_HOST"
+' "$JOURNAL" "$VMID" "$PVE" "$LABEL" "$MAC" "$CSP_ID" "$CSP_POOL" "$PLAN" "$ALL_IDS" "$typed" "$B_ID" "$B_HOST"
 # The saved plan holds the API key: a private folder of its own, gone at any exit.
 TDPLAN=$(mktemp -d "${TMPDIR:-/tmp}/niosx-plan.XXXXXX")
 trap 'rm -rf "$TDPLAN"' EXIT; trap 'exit 1' HUP INT TERM
 
 # A. services — scoped apply; refuse if the plan touches anything else
-if [ -n "$STATE_RES" ] || [ -n "$JSON_POOL" ]; then
+if [ -n "$STATE_RES" ] || { [ -n "$JSON_POOL" ] && [ "$AGAIN" = 0 ]; }; then
   echo ">> removing services for $LABEL"
   # exact set of resource addresses this teardown is allowed to delete
-  EXPECT=$(python3 -c '
+  EXPECT=""
+  [ "$AGAIN" = 1 ] || EXPECT=$(python3 -c '
 import json,sys
 label=sys.argv[2]
 try: d=json.load(open(sys.argv[1]))
@@ -352,9 +381,11 @@ print("\n".join("bloxone_infra_service.svc[\"%s-%s\"]" % (label,s) for s in svcs
   trap 'if [ -f "$JSON.bak" ]; then mv "$JSON.bak" "$JSON"; echo "!! aborted — $JSON restored" >&2; fi; rm -rf "$TDPLAN"' EXIT
   python3 -c '
 import json,sys
-p,label=sys.argv[1],sys.argv[2]
-d=json.load(open(p)); d.pop(label,None)
-json.dump(d,open(p,"w"),indent=2); open(p,"a").write("\n")' "$JSON" "$LABEL"
+p,label,gone=sys.argv[1],sys.argv[2],sys.argv[3].splitlines()
+d=json.load(open(p)); host=d.pop(label,None) or {}
+left=[s for s in host.get("services") or [] if "bloxone_infra_service.svc[\"%s-%s\"]" % (label,s) not in gone]
+if left: d[label]=dict(host,services=left)
+json.dump(d,open(p,"w"),indent=2); open(p,"a").write("\n")' "$JSON" "$LABEL" "$EXPECT"
   cd "$TF"
   if ! tofu plan -input=false -out="$TDPLAN/td.plan" >/dev/null 2>&1; then
     mv "$JSON.bak" "$JSON"; echo "!! tofu plan failed — JSON restored, nothing changed" >&2; exit 3
@@ -449,7 +480,8 @@ fi
 if ! ssh "$PVE" "$PVE_SUDO bash -s" <<EOF
 set -eu
 mkdir -p /etc/niosx; exec 9>/etc/niosx/.vmid.lock; flock 9
-if qm status $VMID >/dev/null 2>&1; then echo ">> VM $VMID is a new machine by now; its seed is left alone"; exit 0; fi
+if said=\$(qm status $VMID 2>&1); then echo ">> VM $VMID is a new machine by now; its seed is left alone"; exit 0; fi
+case "\$said" in *"does not exist"*) ;; *) echo "!! could not ask Proxmox about VM $VMID: \$said" >&2; exit 1 ;; esac
 rm -f /var/lib/vz/template/iso/seed-niosx-$VMID.iso
 rm -rf /tmp/niosx-seed-$VMID /tmp/niosx-seed-$VMID.*
 test ! -e /var/lib/vz/template/iso/seed-niosx-$VMID.iso

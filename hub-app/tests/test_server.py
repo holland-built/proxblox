@@ -444,6 +444,29 @@ class Lab(unittest.TestCase):
         self.world(lambda w: (w["vms"].clear(), w["hosts"].clear(), w["services"].clear()))
         self.http.hosts.check_free("alex-201")          # gone from Proxmox: the name is free again
 
+    def test_try_again_when_another_host_took_the_name(self):
+        self.ready()
+        image = self.lab / "vz/template/qcow/NIOS-X_lab.qcow2"
+        image.rename(self.lab / "image")
+        body = dict(services=["dns"], name="alex-dc1")
+        self.request("host-build", body)
+        first = self.wait("failed")
+        (self.lab / "image").rename(image)
+        self.request("host-build", body)
+        self.assertEqual(self.wait("done", "failed")["state"], "done", self.lines)
+        self.assertIn("another host named alex-dc1", self.request("host-again", dict(id=first["id"]), 400)["error"])
+        self.assertEqual(self.http.hosts.jobs[0]["state"], "failed")
+        self.assertEqual(list(self.world()["vms"]), ["201"])
+
+    def test_a_new_host_with_the_name_of_one_that_is_gone(self):
+        self.built(name="alex-dc1")
+        self.world(lambda w: [w[part].clear() for part in w])
+        Path(self.http.env["NIOSX_HOSTS_JSON"]).unlink()
+        self.request("host-build", dict(services=["dns"], name="alex-dc1"))
+        self.assertEqual(self.wait("done", "failed")["state"], "done", self.lines)
+        self.assertEqual({(h["vmid"], bool(h.get("gone"))) for h in self.request("/api/host-list")["hosts"]}, {("201", True), ("202", False)})
+        self.assertIn("already", self.request("host-build", dict(services=["dns"], name="alex-dc1"), 400)["error"])
+
 
 class Queue(unittest.TestCase):
     """The list of jobs, without doing any."""
@@ -469,6 +492,13 @@ class Queue(unittest.TestCase):
     def test_trying_again_waits_its_turn(self):
         self.jobs("failed", *["queued"] * 5)
         self.assertIn("Five are waiting", self.request("host-again", dict(id="0"), 400)["error"])
+        self.assertEqual(self.http.hosts.jobs[0]["state"], "failed")
+
+    def test_trying_again_while_another_has_the_name(self):
+        self.jobs("failed", "queued")
+        for job in self.http.hosts.jobs:
+            job["name"] = "alex-dc1"
+        self.assertIn("another host named alex-dc1", self.request("host-again", dict(id="0"), 400)["error"])
         self.assertEqual(self.http.hosts.jobs[0]["state"], "failed")
 
     def test_the_same_press_twice(self):

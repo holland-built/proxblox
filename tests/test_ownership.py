@@ -333,6 +333,74 @@ class Ownership(unittest.TestCase):
         self.run_it("deploy", "--resume=201", "--no-wait", "--services=none", "--confirm=tester-201")
         self.assertEqual(self.world()["vms"]["201"]["status"], "running")
 
+    # ---- the last outside check ----
+    def newcomer(self, **state):
+        """The machine and its Portal host are gone, and a new host has the old name."""
+        new = dict(name="tester-201-dns", type="dns", pool="pool202", state="started")
+        self.change(lambda w: (w["vms"].clear(), w["hosts"].clear(), w["services"].update(new=new),
+                               w["hosts"].update(host202=dict(mac="02:00:5e:00:53:ca", name="tester-201", pool="pool202", status="online")),
+                               w["state"].update({"tester-201-dns": dict(id="new", host="tester-201")}, **state)))
+        (self.root / "hosts.json").write_text(json.dumps({"tester-201": dict(pool_id="infra/pool/pool202", services=["dns"])}))
+
+    def test_a_retry_leaves_a_new_host_with_the_old_name(self):
+        for again in ("the same plan", "a new look"):
+            with self.subTest(again):
+                self.setUp()
+                self.build()
+                plan, seed = self.plan(), self.lab / "vz/template/iso/seed-niosx-201.iso"
+                self.before("qm-destroy", "pass\nseed = folder / 'vz/template/iso/seed-niosx-201.iso'; seed.unlink(); seed.mkdir()")
+                self.assertIn("could not remove the seed", self.remove(plan, code=3))
+                seed.rmdir()
+                self.newcomer()
+                before, kept = self.world(), (self.root / "hosts.json").read_text()
+                out = self.run_it("teardown", "201", "--dry-run")
+                self.assertNotIn("svc[", out)
+                self.assertIn("newer host with this name: tester-201-dns", out)
+                self.assertIn("DONE.", self.remove(plan if again == "the same plan" else self.plan()))
+                self.assertEqual((self.world(), json.loads((self.root / "hosts.json").read_text())), (before, json.loads(kept)))
+
+    def test_a_retry_takes_the_rest_of_its_own_services(self):
+        self.build("dns,ntp")
+        plan = self.plan()
+        self.before("tofu-apply", "pass\nsys.exit(1)")
+        self.assertIn("failed part-way", self.remove(plan, code=3))
+        self.change(lambda w: (w["services"].pop("s-tester-201-dns"), w["state"].pop("tester-201-dns")))
+        self.newcomer()
+        self.remove(plan)
+        self.assertEqual((list(self.world()["services"]), list(self.world()["state"])), (["new"], ["tester-201-dns"]))
+        self.assertEqual(json.loads((self.root / "hosts.json").read_text())["tester-201"]["services"], ["dns"])
+
+    def test_a_name_is_free_only_when_the_portal_says_so(self):
+        out = self.run_it("deploy", "--no-wait", "--services=none", LAB_PORTAL_ODD="detail_hosts")
+        self.assertNotIn("is free", out)
+        self.assertIn("name check: skipped", out)
+
+    def test_no_list_is_not_an_empty_list(self):
+        self.build()
+        self.assertIn("Portal query failed", self.run_it("list", LAB_PORTAL_ODD="detail_hosts"))
+        self.assertIn("Portal host lookup failed", self.run_it("ready", code=1, LAB_PORTAL_ODD="detail_hosts"))
+
+    ODD = "print('ipcc_send_rec failed: Connection refused', file=sys.stderr); sys.exit(255)"
+
+    def test_a_failed_look_does_not_mean_gone(self):
+        self.build()
+        plan, seed = self.plan(), self.lab / "vz/template/iso/seed-niosx-201.iso"
+        self.before("qm-destroy", "pass\n(folder / 'before/qm-status').write_text(%r)" % self.ODD)
+        out = self.remove(plan, code=3)
+        self.assertIn("could not remove the seed", out)
+        self.assertTrue(seed.exists())
+        self.assertEqual(self.journal()["label"], "tester-201")
+        self.assertIn("DONE.", self.remove(plan))
+        self.assertFalse(seed.exists())
+
+    def test_a_failed_look_does_not_mean_free(self):
+        for args in ((), ("--vmid=201",)):          # while a number is picked, and right before the machine is made
+            with self.subTest(args):
+                (self.lab / "before/qm-status").write_text(self.ODD)
+                self.assertIn("could not ask Proxmox", self.run_it("deploy", "--no-wait", "--services=none", *args, code=None))
+                self.assertEqual(self.world()["vms"], {})
+        self.run_it("deploy", "--no-wait", "--services=none", "--vmid=201")
+
     # ---- 8: ready means ready ----
     def test_not_ready_before_it_runs(self):
         self.run_it("deploy", "--no-wait", "--services", "dns,ntp")

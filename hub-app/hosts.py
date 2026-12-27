@@ -268,7 +268,8 @@ class Hosts:
         for path in self.builds.glob("*.json"):
             record = self.record(path.stem)
             if record and path.stem not in seen:
-                rows.setdefault(record["name"], dict(name=record["name"], state="", ip="", services=[])).update(
+                taken = rows.get(record["name"], {}).get("vmid")        # by a newer host with the same name
+                rows.setdefault(path.stem if taken else record["name"], dict(name=record["name"], state="", ip="", services=[])).update(
                     vmid=path.stem, on=False, built=True, gone=True)
         after = re.search(r"next VMID: (\d+)", machines)
         problem = re.search(r"^  \((Portal [^)]*)\)?$", portal, re.M)
@@ -387,18 +388,20 @@ class Hosts:
         self.check_free(name or shown)
         return self.add(kind="build", request=request, name=name, shown=shown, services=sorted(set(services), key=list(offered).index), **size)
 
-    def check_free(self, name):
+    def check_free(self, name, again=None):
         """One host per name, also when a second tab or a page that was loaded again asks. shown: the name the page
-        suggested, for a host that only gets its number when its turn comes."""
+        suggested, for a host that only gets its number when its turn comes. again: the job that is tried again."""
         if not name:
             return
+        other = "There is another host named %s by now. Close this one, and build a new host with another name." % name if again else ""
         if any(name in (job["name"], job.get("shown")) for job in self.active() if job["kind"] == "build"):
-            raise Refused("%s is being built already. Type another name for one more host." % name, "name")
-        if any(self.record(path.stem).get("name") == name for path in self.builds.glob("*.json")):
+            raise Refused(other or "%s is being built already. Type another name for one more host." % name, "name")
+        own = again["vmid"] if again else ""
+        if any(self.record(path.stem).get("name") == name for path in self.builds.glob("*.json") if path.stem != own):
             now = self.list()
-            row = next((r for r in now["hosts"] if r["name"] == name), None)
-            if row and not row.get("gone"):
-                raise Refused("You have a host named %s already. Type another name for one more host." % name, "name")
+            row = next((r for r in now["hosts"] if r["name"] == name and r["vmid"] != own and not r.get("gone")), None)
+            if row:
+                raise Refused(other or "You have a host named %s already. Type another name for one more host." % name, "name")
             if not row and now["problem"]:
                 raise Refused(now["problem"])
 
@@ -453,6 +456,9 @@ class Hosts:
                     portal=portal[1] if portal else "", services=[text for s, text in SERVICES.items() if s in services] + [s for s in services if s not in SERVICES], dhcp="dhcp" in services)
 
     def again(self, body, field):
+        job = self.job(body)
+        if job["kind"] == "build" and job["state"] == "failed":
+            self.check_free(job["name"], job)
         with self.lock:
             job = self.job(body)
             if job["state"] != "failed":

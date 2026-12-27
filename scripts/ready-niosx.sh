@@ -129,15 +129,14 @@ check_vm() {
 query() {
   local reply
   reply=$(niosx_get -G --data-urlencode "_filter=$2" "$CSP/$1") || return 1
-  [ "${reply##*$'\n'}" = 200 ] || return 1
-  printf '%s' "${reply%$'\n'*}"
+  printf '%s' "$reply" | niosx_results
 }
 
 check_portal() {
   local host id status found service
   if ! host=$(query detail_hosts "display_name==\"$name\"" | python3 -c '
 import json,sys
-rows=json.load(sys.stdin).get("results") or []
+rows=json.load(sys.stdin)
 if rows:
     if len(rows) != 1 or rows[0]["display_name"] != sys.argv[1]:
         sys.exit(1)
@@ -156,7 +155,7 @@ if rows:
   [ -n "$services" ] || return
   if ! found=$(query services "name~\"$name-\"" | python3 -c '
 import json,sys
-for s in json.load(sys.stdin).get("results") or []:
+for s in json.load(sys.stdin):
     if any(c.get("host_id") == "infra/host/"+sys.argv[1] for c in s.get("configs") or []):
         print(s["name"])
 ' "$id" 2>/dev/null); then look "$name Portal service lookup failed"; return; fi

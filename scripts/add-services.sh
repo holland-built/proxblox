@@ -74,12 +74,10 @@ fi
 lookup() {
   NIOSX_MAX_TIME=40 niosx_get -G \
        --data-urlencode "_filter=mac_address==\"$MAC\"" \
-       "$CSP/api/infra/v1/detail_hosts" | sed '$d' \
+       "$CSP/api/infra/v1/detail_hosts" | niosx_results \
   | python3 -c '
 import sys,json
-try: d=json.load(sys.stdin)
-except Exception: print("\t"); raise SystemExit
-r=(d.get("results") or [])
+r=json.load(sys.stdin)
 h=r[0] if r else {}
 print("%s\x1f%s" % (h.get("id") or "", ((h.get("pool") or {}).get("pool_id") or "")))
 ' 2>/dev/null || printf '\037'

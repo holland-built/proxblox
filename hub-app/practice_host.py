@@ -192,7 +192,7 @@ def tofu(args):
         print("\n".join(sorted(APPLIED % "-".join(pair) for pair in running)))
     elif args[:2] == ["state", "pull"]:
         print(json.dumps(dict(resources=[dict(type="bloxone_infra_service", instances=[
-            dict(attributes=dict(id="infra/service/s-%s-%s" % pair, tags=dict(host=pair[0]))) for pair in sorted(running)])])))
+            dict(index_key="%s-%s" % pair, attributes=dict(id="infra/service/s-%s-%s" % pair, tags=dict(host=pair[0]))) for pair in sorted(running)])])))
     elif args[0] == "plan":
         Path(next(a[5:] for a in args if a.startswith("-out="))).write_text(json.dumps(dict(resource_changes=[
             dict(address=APPLIED % "-".join(pair), type="bloxone_infra_service",

@@ -383,7 +383,11 @@ if [ -z "$VMID" ]; then
     case "$last" in ""|*[!0-9]*) last=200 ;; esac
     [ "$last" -ge 200 ] || last=200
     n=$((last + 1))
-    while qm status "$n" >/dev/null 2>&1; do n=$((n + 1)); done   # skip occupied ids
+    while :; do                                    # skip occupied ids
+      if said=$(qm status "$n" 2>&1); then n=$((n + 1)); continue; fi
+      case "$said" in *"does not exist"*) break ;; esac
+      echo "!! could not ask Proxmox about VM $n: $said" >&2; exit 1
+    done
     printf "%s\n" "$n" > /etc/niosx/last_vmid
     printf "%s\n" "$n"
   '"'")
@@ -415,26 +419,13 @@ if [ -z "$RESUME" ]; then
   # The tenant is shared by hundreds of engineers, so the host name has to be
   # free tenant-wide, not just on this Proxmox host. A tenant with no match
   # answers with a bare {} — no "results" key at all — which is a free name,
-  # NOT a failed query. Only a non-200 or unparseable body counts as skipped.
+  # NOT a failed query. Any other answer without a list counts as skipped.
   if k=$(csp_key 2>/dev/null); then
     nm=$(KEY=$k NIOSX_MAX_TIME=20 niosx_get -G \
            --data-urlencode "_filter=display_name==\"$NAME\"" \
            "$CSP/api/infra/v1/detail_hosts" || true)
     nm_code=$(printf '%s' "$nm" | tail -1)
-    if [ "$nm_code" = 200 ]; then
-      taken=$(printf '%s' "$nm" | sed '$d' | python3 -c '
-import sys, json
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    print("?"); raise SystemExit
-if not isinstance(d, dict):
-    print("?"); raise SystemExit
-r = d.get("results")
-print(len(r) if isinstance(r, list) else (0 if r is None else "?"))' 2>/dev/null || printf '?')
-    else
-      taken="?"
-    fi
+    taken=$(printf '%s' "$nm" | niosx_results | python3 -c 'import sys, json; print(len(json.load(sys.stdin)))' 2>/dev/null) || taken="?"
     case "$taken" in
       0)      echo ">> name check: \"$NAME\" is free in the tenant" ;;
       ""|"?") echo ">> name check: skipped (the tenant name query answered HTTP $nm_code)" ;;
@@ -466,9 +457,10 @@ if [ "$NEED_CREATE" = 1 ]; then
   ssh "$PVE" "$PVE_SUDO bash -s" <<EOF
 set -euo pipefail
 mkdir -p /etc/niosx; exec 9>/etc/niosx/.vmid.lock; flock 9
-if qm status $VMID >/dev/null 2>&1; then
+if said=\$(qm status $VMID 2>&1); then
   echo "!! VMID $VMID appeared since the preflight check — aborting." >&2; exit 1
 fi
+case "\$said" in *"does not exist"*) ;; *) echo "!! could not ask Proxmox about VM $VMID: \$said" >&2; exit 1 ;; esac
 qm create $VMID --name "$NAME" --machine q35 --ostype l26 \
   --memory $RAM --balloon $RAM --cores $CORES \
   --scsihw virtio-scsi-single \
