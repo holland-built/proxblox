@@ -21,6 +21,9 @@ def describe(run):
     if job == "retag":
         return "Tag %s set to %s on %d address block%s in %s" % (
             run["tag"], run["value"], len(texts), "" if len(texts) == 1 else "s", run["name"])
+    if job == "move":
+        return "%s moved from %s to %s" % (", ".join(texts[:2]) + (" and %d more" % (len(texts) - 2) if len(texts) > 2
+                                                                   else ""), run["old_name"], run["new_name"])
     return ", ".join(texts[:2]) if job else run["name"]
 
 

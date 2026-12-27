@@ -43,7 +43,7 @@ with open(os.environ["STUB_LOG"], "a") as f:
     f.write("%s %s\n" % (method, path))
 
 pending = None
-if method in ("PATCH", "DELETE") and kind.startswith(("dns/auth_zone/", "ipam/address_block/")):
+if method in ("PATCH", "DELETE") and kind.startswith(("dns/auth_zone/", "ipam/address_block/", "ipam/subnet/", "ipam/range/")):
     runs = env("NIOSX_RUNS_DIR")
     for filename in os.listdir(runs):
         if filename.endswith(".json"):
@@ -114,7 +114,7 @@ elif method == "GET" and path.startswith(DDI) and int(query.get("_offset", 0)) >
     code = 500
 elif method == "GET" and kind.count("/") == 2:           # one object, by its id
     code, body = (200, {"result": dict(st["live"][kind], id=kind)}) if kind in st["live"] else (404, {})
-elif method == "GET" and path.startswith(DDI) and terms:
+elif method == "GET" and path.startswith(DDI) and (terms or kind in ("dhcp/ha_group", "dhcp/host", "ipam/ip_space")):
     # the objects of this kind that match every term, by field or by tag, as the real lists do
     found = [dict(o, id=i) for i, o in dict(st["live"], **st["own"]).items() if i.rsplit("/", 1)[0] == kind
              and all(v == f.get(k) if op == "==" else v in f.get(k, "")
