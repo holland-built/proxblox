@@ -13,7 +13,7 @@ Build a NIOS-X host on your Proxmox and join it to the Infoblox Portal. Prepare 
 |---|---|
 | Hosts | Build a host, watch it being built, turn it on or remove it. |
 | Demos | Your open demo and its script. What you add during the call becomes a new step in it. |
-| Make changes | Eight jobs, already filled in for your demo: a DNS name, a reserved IP, a subnet with DHCP, an address block, many at once, a domain list, a zone copy, and a tag on many blocks. |
+| Make changes | Nine jobs. [Move DHCP](#move-dhcp) is the first. The others are already filled in for your demo: a DNS name, a reserved IP, a subnet with DHCP, an address block, many at once, a domain list, a zone copy, and a tag on many blocks. |
 | Undo | Everything you made that is still there, by demo. |
 
 - **Save a domain list** only saves the list. A security policy must use it for it to take effect, and Proxblox never changes a policy.
@@ -39,14 +39,33 @@ Then open Holland Hub again, choose **Set up Proxmox**, and fill in the address,
 | Name | Starts with your initials, then letters and digits. The suggested number is never used twice. A demo can only use a host whose name ends with a number. |
 | Size | At least 3 processors, 4 GB memory and 64 GB disk. |
 | Services | The list comes from your account. Network Discovery cannot share a host with others. |
-| Ready | Only once the Portal shows the host online and every service you picked as started. |
+| Ready | Only once the Portal shows the host online and every service you picked as started on it, and the join token is off its start disk. |
 | Remove | Shows what goes first. It removes the machine, its host in the Portal and its services, and cannot be undone. It stops if anything changed since you looked, or if the host runs a service that was started elsewhere. |
 | Built with `./niosx` | You can see it here, marked **Built outside Proxblox**. Turn it on or remove it where you built it. |
 | Safety | Every machine gets a random build ID in its notes on Proxmox. Proxblox compares that ID, the network address of the machine and the Proxmox it is on before every step, and leaves any other machine alone. Keep the notes as they are. It never sets a serial number. |
-| Join token | It is on a small start disk that only root on Proxmox can read, and is taken off once the host has joined. |
+| Join token | It is on a small start disk that only root on Proxmox can read, and is taken off once the host has joined. If that fails, the page says the host is built with one step left, and **Try again** does it. |
 | New Proxmox | If you installed Proxmox again, open **Proxmox was installed again** in the settings and enter its new fingerprint. Until then Proxblox refuses it. Hosts from before the new installation can no longer be changed here. |
 
 DNS, DHCP and NTP have been started on real hosts with these scripts. The other services use the same call and have not been tried on a real host yet. Which ones start also depends on your licences.
+
+## Move DHCP
+
+Moves networks and their DHCP ranges from one DHCP server or HA pair to another. Open **Make changes**, or choose **Move DHCP here** next to one of your hosts. That link shows once the host is on, runs DHCP and is in the Portal.
+
+1. Pick **From** and **To**. Fill in **Only these networks** to move a few, or leave it empty for all.
+2. **See the plan** lists what will move, what stays and why. It changes nothing.
+3. **Move N networks** does it, then reads every item back from the Portal.
+
+| Good to know | |
+|---|---|
+| Leases | They do not move. A device keeps its address until it renews. Then it may keep it, get another one or get none. Move before leases start to run out. |
+| What stays | A network with a DHCP range on a third server stays where it is, with all its ranges. The rest moves, and the page then says **Not everything was moved**. |
+| A range with no server | It hands out no addresses before the move, and none after it. |
+| Not in **To** | NIOS servers, and a server that is part of an HA pair. Pick the pair. |
+| Undo | Puts back only what that move changed, and only where nobody changed it since. If the Portal's answer to a change got lost, Undo tells you which one to look at, and still puts back the rest. |
+| During a demo | A move made for an open demo is undone with that demo. Choose **No demo** under **For** to keep it apart. |
+
+This has been tried with practice data only, not from this page on a real account.
 
 ## Get a deleted zone back
 
@@ -94,7 +113,7 @@ If **Ask it now** gets no answer from a server that is running, another Docker n
 
 ## Practice without an account
 
-With `HUB_DEMO=1`, all data is made up. The app uses a local Portal and a pretend Proxmox, and answers DNS inside the container. A host is ready in under a minute. Choose a server marked online with DNS. Try copying `example.com` to `copy.example.com`, or pick this file under **Add many at once**. You can also paste plain lines there, such as `desk 192.0.2.10`.
+With `HUB_DEMO=1`, all data is made up. The app uses a local Portal and a pretend Proxmox, and answers DNS inside the container. A host is ready in under a minute. Choose a server marked online with DNS. To try **Move DHCP**, move from `old-pair`: one of its networks has to stay unless you move to `branch-dhcp`. Try copying `example.com` to `copy.example.com`, or pick this file under **Add many at once**. You can also paste plain lines there, such as `desk 192.0.2.10`.
 
 ```csv
 kind,where,name,type,value

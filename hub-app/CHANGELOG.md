@@ -2,6 +2,7 @@
 
 - Build a host is the first page: pick a name and services, and Proxblox makes the server on your Proxmox and joins it to the Portal.
 - All 11 services that the Portal offers can be picked. Network Discovery gets a host of its own.
+- Move DHCP: move networks and their ranges to another DHCP server or HA pair, from Make changes or from one of your hosts. See first what moves and what stays, and undo exactly that move.
 - Builds go on when you close the page or restart the Hub. You see five steps with their times, and what to do when one stops.
 - See your hosts, turn one on, put a demo on it, or remove it after checking what goes.
 - Every host gets a random build ID. Proxblox starts, checks and removes only the exact machine it built, and stops when anything changed since you looked.

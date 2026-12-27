@@ -102,7 +102,7 @@ async function work(action) {
 }
 
 // Which field a message is about, for the ones the Portal check finds.
-const ABOUT = [[/^DNS zone|the same zone/, 'where zone to_zone'], [/IP space/, 'where space'], [/already there|in no network/, 'value'],
+const ABOUT = [[/^Not on the server|is in more than one IP space/, 'subnet'], [/different IP space than/, 'to'], [/^DNS zone|the same zone/, 'where zone to_zone'], [/IP space/, 'where space'], [/already there|in no network/, 'value'],
     [/DHCP range/, 'range'], [/overlaps/, 'address'], [/not a valid|is not an? /, 'value'], [/another name|a name in a zone/, 'name']]
 
 function showProblem(error) {
@@ -178,14 +178,17 @@ async function lines(path, body = {}) {
     }
     if (!last.ok && !(path === 'check' && last.demo)) {
         const faults = rows.filter(row => row.state === 'fail').map(row => row.text)
-        throw Error(last.text || plain(faults) || 'Could not finish. Look at Undo before you try again.')
+        throw Object.assign(Error(last.text || plain(faults) || 'Could not finish. Look at Undo before you try again.'), {rows})
     }
     return {...last, rows}
 }
 
 // The command line names its own commands. Here there are buttons.
 const human = text => text.replace(/ Run clear again later\. Only if.*$/s, ' Try Undo again later.')
-    .replace(/run clear again\.$/, 'undo it again.').replace(/ Run clear without --forget\./, ' Undo it again.')
+    .replace(/run clear again\.$/, 'undo it again.').replace(/Run clear again in/, 'Undo it again in').replace(/ Run plan again\.$/, ' See the plan again.')
+    .replace(/^These --subnet values are not on that source: (.*?)\. .*$/, 'Not on the server you move from: $1.')
+    .replace(/ Say which with --space\./, ' Proxblox cannot tell which one you mean.').replace(/Choose fewer with --subnet.*$/, 'Name fewer under “Only these networks”.')
+.replace(/ Run clear without --forget\./, ' Undo it again.')
     .replace(/[^.]*\.\/niosx.*$/s, '').trim()
 
 // A single addition is one row to the command line. The person never saw a row.
@@ -268,12 +271,13 @@ const SIZE = [['cores', 'Processors', 3, 64], ['memory', 'Memory in GB', 4, 256]
 const took = seconds => seconds < 60 ? Math.max(1, Math.round(seconds)) + ' s' : Math.round(seconds / 60) + ' min'
 const and = words => words.length > 1 ? words.slice(0, -1).join(', ') + ' and ' + words.at(-1) : words[0] || ''
 const underway = job => ['queued', 'running'].includes(job.state)
-let info, listed, timer, sent = {}
+let info, listed, timer, asked, sent = {}
 
 const names = services => services.map(id => info.services.find(([key]) => key === id)?.[1] || id)
 
 async function hosts() {
     clearTimeout(timer)
+    asked = ''
     info = await json('hosts')
     screen('Build a host')
     const {setup} = info
@@ -314,7 +318,7 @@ async function hosts() {
     async function list() {
         listed = await json('host-list')
         if (!rows.isConnected) return
-        const building = info.jobs.filter(job => job.kind === 'build' && job.state !== 'done').map(job => job.vmid)
+        const building = info.jobs.filter(job => job.kind === 'build' && job.state !== 'done' && !job.built).map(job => job.vmid)
         const found = listed.hosts.filter(row => !row.vmid || !building.includes(row.vmid))
         rows.replaceChildren(...(listed.problem ? [element('p', listed.problem, 'bad')] : []),
             ...(found.length ? [table(['Host', 'State', 'Services', 'Address', 'Demo on it', ''], found.map(hostRow))] : listed.problem ? [] : [element('p', 'You have no hosts yet.', 'soft')]),
@@ -384,11 +388,13 @@ function hostForm() {
         work(async () => {
             const body = values()
             if (body.name === form.elements.name.dataset.next) body.name = '' // The next number is picked when the build starts.
+            const shown = body.name ? '' : form.elements.name.dataset.next || ''
             // Pressed again because the answer got lost: the same build, not a second one.
             const same = JSON.stringify(body)
             if (sent.body !== same) sent = {body: same, id: Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')}
-            await json('host-build', {...body, request: sent.id})
+            await json('host-build', {...body, shown, request: sent.id})
             sent = {}
+            listed = null // The next number is another one now.
             kept.delete('host')
             await hosts()
             focusAfter = find('.building h2')
@@ -406,7 +412,7 @@ const jobAct = (label, path, job, style) => button(label, async () => {
 function jobBlock(job) {
     const name = job.name || 'A new host'
     const failed = job.state === 'failed', waits = job.state === 'queued'
-    const title = element('h2', name + (failed ? {build: ' is not finished', start: ' did not start', remove: ' is not removed'}[job.kind] :
+    const title = element('h2', name + (failed ? {build: job.built ? ' is built, with one step left' : ' is not finished', start: ' did not start', remove: ' is not removed'}[job.kind] :
         waits ? ' waits for its turn' : {build: ' is being built', start: ' is being turned on', remove: ' is being removed'}[job.kind]))
     title.tabIndex = -1
     const block = element('section', title)
@@ -463,6 +469,8 @@ function hostRow(row) {
         portal.setAttribute('aria-label', 'Open in Portal: ' + row.name)
         acts.push(portal)
     }
+    // It has a state only when the Portal knows it.
+    if (row.on && row.state && row.services.includes('dhcp') && !(job && underway(job))) acts.push(link('Move DHCP here', 'change/move/' + row.name, 'quiet', row.name))
     if (row.vmid && row.built && !(job && underway(job))) {
         if (!row.on && !row.gone) acts.push(button('Turn on', async () => {
             await json('host-start', {vmid: row.vmid})
@@ -582,6 +590,11 @@ const MANY = {record: ['DNS names', 'loans 192.0.2.20\npayments 192.0.2.21\nshop
 const inBlock = demo => demo?.block ? ' This demo has ' + demo.block + '.' : ''
 
 const JOBS = {
+    move: {label: 'Move DHCP', job: 'move', action: 'Move', verb: 'moved', focus: 'from', fields: () => [
+        {name: 'from', label: 'From', options: [['', 'Pick a server or pair']], hint: ' '}, {name: 'to', label: 'To', options: [['', 'Pick a server or pair']], hint: ' '},
+        {name: 'subnet', label: 'Only these networks (optional)', area: 3, optional: true, hint: 'Such as 192.0.2.0/24, one per line. Leave it empty to move them all.'}],
+        note: 'This moves networks that you already have, with their DHCP ranges, to another DHCP server or HA pair. Undo moves them back.',
+        ready: moveFields},
     name: {label: 'Add a DNS name', job: 'one', send: {kind: 'record'}, action: 'Add name', focus: 'name', fields: () => [
         ZONE, {name: 'name', label: 'Name', hint: 'Only the first part, such as loans. Use @ for the zone itself.'},
         {name: 'type', label: 'Type', options: Object.keys(POINTS)}, {name: 'value', label: 'Points to', hint: POINTS.A}],
@@ -676,8 +689,8 @@ function makeForm(key, specs, label, submit) {
     return form
 }
 
-function change(id = 'name') {
-    const job = JOBS[id] || JOBS[id = 'name']
+async function change(id = 'move', name) {
+    const job = JOBS[id] || JOBS[id = 'move']
     const demo = open()
     screen('Make changes')
     const menu = element('nav', Object.entries(JOBS).map(([name, {label}]) => {
@@ -690,7 +703,7 @@ function change(id = 'name') {
     const specs = job.fields(demo).map(spec => spec.from && demo ? {...spec, value: demo[spec.from]} : spec)
     const form = makeForm(key, specs, 'See the plan', async values => {
         const body = {job: job.job, ...job.send, ...(job.prepare ? await job.prepare(values) : values), ...(call ? {call} : {})}
-        await review(body, {title: 'Check before you ' + job.action.toLowerCase().replace(/^(\w+).*/, '$1'), action: job.action, verb: job.verb,
+        await review(body, {title: 'Check before you ' + job.action.toLowerCase().replace(/^(\w+).*/, '$1'), action: job.action, verb: job.verb, back: 'change/' + id,
             pasted: job.job === 'bulk' && !values.upload?.name && !/^kind,/i.test(values.text),
             done: async (row, rows, run) => {
                 kept.delete(key)
@@ -714,9 +727,44 @@ function change(id = 'name') {
     if (job.note) box.append(element('p', job.note, 'note'))
     box.append(form)
     main.append(group('split', menu, box))
-    job.ready?.(form, demo)
+    await job.ready?.(form, demo, key, name)
     const first = [...form.elements].find(node => node.required && !node.value) || form.elements[job.focus]
     if (document.activeElement !== document.body) focusAfter = first
+}
+
+// host: the one to move to, when a person came from the list of hosts.
+async function moveFields(form, demo, key, host) {
+    if (state.key !== 'ok') return
+    const {from, to} = form.elements
+    const {rows} = await lines('names')
+    for (const row of rows) {
+        const label = row.name + (row.kind === 'pair' ? ' (HA pair)' : row.pair ? ' (in pair ' + row.pair + ')' : '')
+        from.add(new Option(label, row.id))
+        if (row.target) to.add(new Option(label, row.id))
+    }
+    if (!rows.length) from.closest('label').nextElementSibling.textContent = 'This account has no DHCP servers yet.'
+    const old = kept.get(key) || {}
+    from.value = old.from || ''
+    to.value = old.to || ''
+    if (host && asked !== key + host) { // Once: after that, what the person picked counts.
+        asked = key + host
+        const found = rows.find(row => row.kind === 'server' && row.name === host)
+        const pair = found?.pair && rows.find(row => row.kind === 'pair' && row.name === found.pair)
+        to.value = (pair || found)?.id || ''
+        to.closest('label').nextElementSibling.textContent = pair ? host + ' is part of the HA pair ' + pair.name + ', so networks move to the pair.' :
+            to.value ? '' : host + ' is not in the Portal’s list of DHCP servers yet. Try again in a few minutes.'
+        kept.set(key, {...old, to: to.value})
+    }
+    for (const node of [from, to]) {
+        if (node.selectedIndex < 0) node.value = ''
+        const hint = node.closest('label').nextElementSibling
+        hint.hidden = !hint.textContent.trim()
+    }
+    from.onchange = () => {
+        for (const option of to.options) option.disabled = !!option.value && option.value === from.value
+        if (to.selectedOptions[0]?.disabled) to.value = ''
+    }
+    from.onchange()
 }
 
 function manyFields(form, demo) {
@@ -819,7 +867,7 @@ function rename() {
 
 // ---- check, then do ----
 // fields go to the plan and the same fields to the job, with the one-use answer the plan gave.
-async function review(fields, {title, action, verb = 'added', path = 'plan', pasted, word, done}) {
+async function review(fields, {title, action, verb = 'added', path = 'plan', pasted, word, back = 'undo', done}) {
     const clearing = path === 'clear'
     let plan
     try {
@@ -834,22 +882,33 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
     }
     if (again) return // Back was pressed while the plan was made.
     const {rows, confirm} = plan
-    if (!confirm) throw Error('Nothing was changed. Please check the plan again.')
+    const moving = fields.job === 'move'
+    if (!confirm) throw Error(moving && rows.map(row => row.text).join(' ') || 'Nothing was changed. Please check the plan again.')
     history.pushState(null, '', location.hash)
     screen(title)
     const wanted = rows.filter(row => row.text && row.step !== 'prove' && (clearing ? /^Would /.test(row.text) : row.state === 'ok'))
     const things = wanted.filter(row => clearing || fields.job !== 'zone' || row.step !== 'zone').map(row => tidy(row.text))
     const removed = wanted.filter(row => row.text.startsWith('Would remove ')).length
     const zones = wanted.length - things.length
-    const total = zones ? 'A new zone will be made with ' + count(things.length, 'record') + '.' :
+    const moves = moving && !clearing && rows.find(row => row.step === 'count').text.match(/^Moves ((\d+) (networks?) and (\d+ DHCP ranges?)) (from .*?)\.?$/)
+    if (moves) action = 'Move ' + (+moves[2] ? moves[2] + ' ' + moves[3] : moves[4])
+    const total = moves ? moves[1] + ' will move ' + moves[5] + '.' : zones ? 'A new zone will be made with ' + count(things.length, 'record') + '.' :
         fields.job === 'retag' && !clearing ? count(things.length, 'address block') + ' in ' + fields.space + ' will be changed.' :
         !clearing ? count(things.length, 'thing') + ' will be ' + verb + '.' :
             [removed && count(removed, 'thing') + ' will be removed', things.length > removed && count(things.length - removed, 'thing') + ' will be put back as before'].filter(Boolean).join(' and ') + '.'
     const notes = rows.filter(row => row.text && (clearing ? !wanted.includes(row) : row.state === 'skip') && !['prove', 'count', 'confirm'].includes(row.step) || row.step === 'prove' && row.state === 'ok')
         .map(row => row.text.replace(/^(\w+): (\d+) to copy$/, '$2 $1 records'))
-    if (word) main.append(element('p', things[0], 'big'), ...(notes.length ? [element('h2', 'Good to know'), items(notes)] : []))
+    if (moves) {
+        const some = (...steps) => rows.filter(row => steps.includes(row.step)).map(row => row.text)
+        const stays = some('blocked', 'there', 'unserved')
+        main.append(element('p', total, 'big'), element('p', some('leases')[0], 'note'),
+            ...(stays.length ? [element('h2', 'What stays, and why'), items(stays)] : []),
+            ...(some('note').length ? [element('h2', 'Good to know'), items(some('note'))] : []),
+            element('h2', 'Will be moved'), items(things))
+    } else if (word) main.append(element('p', things[0], 'big'), ...(notes.length ? [element('h2', 'Good to know'), items(notes)] : []))
     else {
-        main.append(element('p', wanted.length ? total : 'Nothing needs changing.', 'big'))
+        const waits = moving && rows.some(row => row.state === 'fail')
+        main.append(element('p', wanted.length ? total : waits ? 'Nothing can be put back yet.' : 'Nothing needs changing.', 'big'))
         if (notes.length) main.append(element('h2', 'Good to know'), items(notes))
         if (notes.length && things.length) main.append(element('h2', clearing ? 'What will be undone' : 'Will be ' + verb))
         if (things.length) main.append(items(things))
@@ -867,6 +926,7 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
                 throw error
             }
             await load().catch(() => {})
+            if (moving && error.rows?.length) return halfMoved(error.rows, clearing, back)
             screen('This stopped part way')
             main.append(element('p', 'What was done so far is on the Undo page.'), group('actions', link('See Undo', 'undo', 'link')))
             throw error
@@ -887,6 +947,16 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
     main.append(group('actions', act, button('Cancel', () => history.back())))
 }
 
+// A move or its undo that did only part of the work: what is where now, and why.
+function halfMoved(rows, clearing, back) {
+    const of = state => rows.filter(row => row.state === state && row.text && !(state === 'ok' && row.step === 'verify')).map(row => row.text)
+    const good = of('ok'), bad = of('fail')
+    screen(clearing ? good.length ? 'Not everything was put back' : 'Nothing was put back' : good.length ? 'Not everything was moved' : 'Nothing was moved')
+    if (good.length) main.append(element('h2', clearing ? 'Put back' : 'Moved'), items(good))
+    main.append(element('h2', clearing ? 'Not put back' : 'Not moved'), items(bad))
+    main.append(group('actions', ...(made.some(row => row.job === 'move') ? [link('See Undo', 'undo', 'link')] : []), ...(clearing ? [] : [link('Back to Move DHCP', back, 'quiet')])))
+}
+
 const tidy = text => {
     text = text.replace(/^(Adds|Would remove) /, '').replace(/^Would undo (.*): (.*) -> (.*)$/, (_, block, old, now) => 'Put back on ' + block + ': ' + (old === '(absent)' ? 'no value' : old) + ' instead of ' + now)
         .replace(/^Would /, '').replace(' -> ', ' → ')
@@ -898,6 +968,8 @@ const tidy = text => {
 function told(row) {
     const text = row.text.replace(' -> ', ' → ')
     const n = row.made
+    if (row.job === 'move') return ['Networks on another server', (row.state === 'clearing' ? 'Not put back yet: ' : '') + text +
+        ({partial: '. Not everything was moved', building: '. This stopped part way'}[row.state] || ''), row.state === 'built' ? 'These networks now get their addresses from the new server.' : '']
     if (row.state !== 'built') return ['Stopped part way', row.what + '. Undo it, then try again.', '']
     if (row.job === 'one') {
         const [, name, value] = text.match(/^\S+ (\S+) → (.+)$/) || []
@@ -922,14 +994,14 @@ function told(row) {
 
 function summary(row) {
     const [, look] = told(row)
-    const verb = {lists: 'Saved ', zone: 'Copied. New zone: ', retag: '', one: 'Added ', network: 'Added ', bulk: 'Added '}[row.job]
+    const verb = {lists: 'Saved ', zone: 'Copied. New zone: ', retag: '', one: 'Added ', network: 'Added ', bulk: 'Added ', move: ''}[row.job]
     return row.job === 'bulk' ? 'Added ' + count(row.made, 'item') + '.' : row.job === 'retire' ? look + '.' : verb + look + '.'
 }
 
 const undoOne = row => button('Undo', () => review({job: row.job, run: row.run}, {
     title: 'Check what will be undone', action: 'Undo', path: 'clear',
     done: async (fields, rows) => {
-        const stays = rows.filter(item => /left alone: /.test(item.text)).map(item => item.text)
+        const stays = rows.filter(item => /left alone: /i.test(item.text)).map(item => item.text)
         const note = group('', element('p', (stays.length ? 'Undone, except for this: ' : 'Undone: ' + told(row)[1] + '.'), 'ok'), ...(stays.length ? [items(stays)] : []))
         await load()
         await go(row.call && made.some(item => item.run === row.call) && !location.hash.includes('undo') ? 'demo/' + row.call : 'undo', note)

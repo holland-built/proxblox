@@ -22,6 +22,22 @@ objects = json.loads(STORE.read_text()) if STORE.exists() else {
     "dns/record/web": dict(zone=ZONE, name_in_zone="www", type="A", rdata=dict(address="192.0.2.10")),
     "dns/record/mail": dict(zone=ZONE, name_in_zone="mail", type="A", rdata=dict(address="192.0.2.11")),
 }
+# DHCP to move: an old pair with three networks. One range has no server, and one is on another server already.
+OFFICES, PAIR, BRANCH = "ipam/ip_space/offices", "dhcp/ha_group/old", "dhcp/host/903"
+for key, value in {
+    OFFICES: dict(name="offices"),
+    "dhcp/host/901": dict(name="old-dhcp-1", type="bloxone_ddi", ip_space=OFFICES),
+    "dhcp/host/902": dict(name="old-dhcp-2", type="bloxone_ddi", ip_space=OFFICES),
+    BRANCH: dict(name="branch-dhcp", type="bloxone_ddi", ip_space=OFFICES),
+    "dhcp/host/904": dict(name="grid-member", type="nios_ddi"),
+    PAIR: dict(name="old-pair", mode="active-active", ip_space=OFFICES, hosts=[dict(host="dhcp/host/901"), dict(host="dhcp/host/902")]),
+    **{"ipam/subnet/" + name: dict(space=OFFICES, address="198.51.100.%d" % n, cidr=26, name=name, dhcp_host=PAIR)
+       for name, n in (("boston", 0), ("denver", 64), ("austin", 128))},
+    **{"ipam/range/" + name: dict(space=OFFICES, start="198.51.100.%d" % n, end="198.51.100.%d" % (n + 20), name="", dhcp_host=server,
+                                  parent="ipam/subnet/" + name.partition("-")[0])
+       for name, n, server in (("boston-1", 10, PAIR), ("denver-1", 70, PAIR), ("denver-2", 100, None), ("austin-1", 140, BRANCH))},
+}.items():
+    objects.setdefault(key, value)      # practice data from an older version gets them too
 
 
 def inventory(kind):
@@ -35,6 +51,10 @@ def inventory(kind):
                 yield host
             elif "dns" in host["services"]:
                 yield dict(id="dns/host/" + host["id"], address=host["ip_address"])
+    if kind == "dhcp/host":
+        for host in practice_host.hosts():
+            if "dhcp" in host["services"]:
+                yield dict(id="dhcp/host/" + host["id"], name=host["display_name"], type="bloxone_ddi", ip_space=OFFICES)
     for oid, obj in sorted(objects.items()):
         if oid.rpartition("/")[0] == kind:
             yield dict(obj, id=oid)
@@ -97,7 +117,8 @@ def request(method, path, body, query):
     kind = "detail_hosts" if path == "/api/infra/v1/detail_hosts" else path.removeprefix("/api/ddi/v1/")
     if method == "GET":
         if kind.count("/") == 2:
-            return (200, {"result": dict(objects[kind], id=kind)}) if kind in objects else (404, {})
+            found = next((obj for obj in inventory(kind.rpartition("/")[0]) if obj["id"] == kind), None)
+            return (200, {"result": found}) if found else (404, {})
         tag = "_tfilter" in query
         expression = query.get("_tfilter") or query.get("_filter", "")
         terms = re.findall(r'(\w+)(==|~)"([^"]*)"', expression)
@@ -127,7 +148,8 @@ def request(method, path, body, query):
         return 404, {}
     elif method == "PATCH":
         if not ((kind.startswith("dns/auth_zone/") and set(body) == {"disabled"})
-                or (kind.startswith("ipam/address_block/") and set(body) == {"tags"})):
+                or (kind.startswith("ipam/address_block/") and set(body) == {"tags"})
+                or (kind.startswith(("ipam/subnet/", "ipam/range/")) and set(body) == {"dhcp_host"})):
             return 400, {}
         objects[kind].update(body)
         result = 200, {"result": dict(objects[kind], id=kind)}

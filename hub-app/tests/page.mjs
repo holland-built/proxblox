@@ -1,16 +1,16 @@
-// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed|host|hostkeys|hostfaults]
+// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed|host|hostkeys|hostfaults|move|movekeys]
 // The page on its own practice server: one whole call, what goes wrong, or several demos. Without arguments, all of them, 4 at a time.
 import assert from 'node:assert/strict'
 import {execFile, spawn} from 'node:child_process'
 import {existsSync, mkdtempSync, readdirSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
-import {begin, hands, playwright, wholeCall, wholeHost} from './call.mjs'
+import {begin, hands, playwright, wholeCall, wholeHost, wholeMove} from './call.mjs'
 
 const [, self, engine, width, how] = process.argv
 if (!engine) {
     const jobs = ['webkit', 'chromium'].flatMap(engine => [1440, 1280, 390, 320].flatMap(width =>
-        ({1440: ['mouse', 'keyboard', 'faults', 'mixed', 'host', 'hostkeys', 'hostfaults'], 390: ['mouse', 'keyboard', 'faults', 'host', 'hostkeys', 'hostfaults'], 320: ['mouse', 'host']}[width] || ['mouse']).map(how => [engine, width, how])))
+        ({1440: ['mouse', 'keyboard', 'faults', 'mixed', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys'], 390: ['mouse', 'keyboard', 'faults', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys'], 320: ['mouse', 'host', 'move', 'movekeys']}[width] || ['mouse']).map(how => [engine, width, how])))
     let failed = 0
     await Promise.all([1, 2, 3, 4].map(async () => {
         while (jobs.length) {
@@ -46,12 +46,13 @@ if (engine === 'webkit' && !existsSync(playwright.webkit.executablePath())) {
 const browser = await playwright[engine].launch(options)
 const page = await browser.newPage({viewport: {width: +width, height: +width > 1000 ? 900 : 844}, reducedMotion: 'reduce'})
 try {
-    const hand = hands(page, how === 'keyboard' || how === 'hostkeys')
+    const hand = hands(page, how === 'keyboard' || how.endsWith('keys'))
     await page.goto(url)
     await begin(hand)
     const open = page_ => async () => { await page.goto('about:blank'); await page.goto(url + page_); await hand.idle() }
     if (how === 'hostfaults') await hostFaults({...hand, open: open('')})
     else if (how.startsWith('host')) await wholeHost(hand)
+    else if (how.startsWith('move')) await wholeMove(hand, data + '/practice/')
     else if (how === 'faults' || how === 'mixed') {
         await open('#/demos')()
         await {faults, mixed}[how]({...hand, open: open('#/demos')})
@@ -134,6 +135,7 @@ async function faults({page, calls, see, check, press, go, fill, heading, agree,
 
     // Without a demo the same forms work, starting empty.
     await go('Make changes')
+    await go('Add a DNS name')
     assert.equal(await page.getByLabel('Zone', {exact: true}).inputValue(), '')
     await go('Add many at once')
     await page.getByLabel('Or pick a CSV file').setInputFiles({name: 'my names.csv', mimeType: 'text/csv',
@@ -183,6 +185,7 @@ async function mixed({page, see, press, go, fill, heading, agree, idle, open}) {
         await see('Ready to show.')
     }
     await go('Make changes')
+    await go('Add a DNS name')
     await page.locator('select[name=call]').selectOption({label: 'No demo'})
     await idle()
     assert.equal(await page.locator('select[name=call]').inputValue(), '')
@@ -323,6 +326,13 @@ async function hostFaults({page, idle, fill, see, check, press, go, heading, ope
         await see('That job is no longer in the list.')
         await press('Remove: sample-254')
         await heading('Remove sample-254?', {timeout: 60000})
+    })
+    await answer('hosts', body => ({...body, jobs: [{...job, built: true, text: 'One step is left.', times: [[1, 2], [2, 3], [3, 4], [4, 5], [5, 6]]}]}), async () => {
+        await heading('sample-254 is built, with one step left')
+        await page.locator('tbody tr', {hasText: 'sample-254'}).waitFor({timeout: 60000})
+        assert.equal(await page.locator('.steps .past').count(), 5)
+        await page.getByRole('button', {name: 'Try again: sample-254'}).waitFor()
+        await check()
     })
     await answer('hosts', body => ({...body, jobs: [{...job, state: 'running', text: '', times: [[body.now - 900, body.now - 880], [body.now - 880, body.now - 800], [body.now - 800, 0]]},
         {...job, id: 'a2', state: 'queued', name: '', vmid: '', text: '', times: []}]}), async () => {

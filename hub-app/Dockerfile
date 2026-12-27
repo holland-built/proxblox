@@ -19,7 +19,7 @@ COPY --from=provider /tofu /opt/tofu
 WORKDIR /app
 COPY niosx ./
 COPY terraform/ terraform/
-COPY scripts/deploy-niosx.sh scripts/check-niosx.sh scripts/add-services.sh scripts/teardown-niosx.sh scripts/list-niosx.sh scripts/probe-niosx.sh scripts/lib.sh scripts/portal.py scripts/demo-niosx.py scripts/change-niosx.py scripts/site_network.py scripts/site_lists.py scripts/site_retire.py scripts/site_retag.py scripts/site_end.py scripts/demo-template.json scripts/
+COPY scripts/deploy-niosx.sh scripts/check-niosx.sh scripts/add-services.sh scripts/teardown-niosx.sh scripts/list-niosx.sh scripts/probe-niosx.sh scripts/lib.sh scripts/portal.py scripts/demo-niosx.py scripts/change-niosx.py scripts/site_network.py scripts/site_lists.py scripts/site_retire.py scripts/site_retag.py scripts/site_end.py scripts/site_move.py scripts/move_ha_group.py scripts/demo-template.json scripts/
 COPY hub-app/server.py hub-app/hosts.py hub-app/practice.py hub-app/practice_host.py hub-app/icon.svg hub-app/
 COPY hub-app/web/ hub-app/web/
 COPY hub-app/bin/ hub-app/bin/

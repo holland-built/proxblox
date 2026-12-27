@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """One local Hub app. The CLI owns the Portal operations and run records."""
-import hashlib, json, os, re, secrets, signal, stat, subprocess, sys, tempfile, threading, time
+import hashlib, ipaddress, json, os, re, secrets, signal, stat, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -21,14 +21,15 @@ ZONE = r"(?=.{1,253}$)[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?"
 VIEW = r"[A-Za-z0-9_.-]{1,64}"
 RUN = r"[a-z0-9-]{1,80}"
 VERB = {"demo": "build", "bulk": "apply", "zone": "copy", "one": "apply",
-        "network": "apply", "lists": "apply", "retag": "apply", "retire": "retire"}
+        "network": "apply", "lists": "apply", "retag": "apply", "move": "apply", "retire": "retire"}
 SPACE = r'[^"\\\x00-\x1f]{1,253}'
+DHCP = r"dhcp/(ha_group|host)/[A-Za-z0-9_-]{1,64}"
 REGION = "Americas|Europe|Asia Pacific"
 HELP = "Add your Infoblox Portal API key: save just the key in a plain text file named .proxblox-key in your home folder, then open Holland Hub again."
 UNEXPECTED = "Proxblox stopped unexpectedly. Look at Undo before you try again."
 SECRET = re.compile(r"\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
 FIELDS = dict.fromkeys("step state text id run name region server ip job when what call space zone block".split(), str)
-FIELDS.update(done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
+FIELDS.update(kind=str, pair=str, target=bool, done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
 MAX_CSV = 512 * 1024
 HOST_JOBS = {"host-settings": "save_settings", "host-build": "build", "host-start": "turn_on", "host-remove": "remove",
              "host-again": "again", "host-dismiss": "dismiss"}
@@ -91,7 +92,7 @@ HINTS = dict(name="Use letters, digits, dots or hyphens, without spaces.", owner
              range="Give the first and last address, such as 192.0.2.10-192.0.2.40.",
              proxmox="Use a name or an IP address, without spaces.",
              user="Use the login name on Proxmox, such as root.", pool="Give the storage's name, such as local-zfs.",
-             bridge="Give the bridge's name, such as vmbr0.",
+             bridge="Give the bridge's name, such as vmbr0.", subnet="Give networks such as 192.0.2.0/24, one per line.",
              under="Use the first address and size, such as 192.0.2.0/24.",
              domains="Give domains like example.com, one per line.", ticket="Use letters, digits, hyphens or underscores.")
 
@@ -101,6 +102,17 @@ def field(body, key, pattern, optional=False):
     if isinstance(value, str) and (re.fullmatch(pattern, value) or optional and not value):
         return value
     raise Wrong(HINTS.get(key, "Check the %s and try again." % key.replace("_", " ")), key)
+
+
+def networks(text):
+    for value in re.split(r"[\s,]+", text.strip(" ,\r\n\t")) if text else []:
+        try:
+            if "/" not in value:
+                raise ValueError
+            ipaddress.IPv4Network(value)
+        except ValueError:
+            raise Wrong("%s is not a network and its size, such as 192.0.2.0/24." % value, "subnet") from None
+        yield value
 
 
 def command(action, body, files):
@@ -162,6 +174,16 @@ def command(action, body, files):
             dhcp = field(body, "range", r"[0-9.]+-[0-9.]+", True)
             if dhcp:
                 args.append("--range=" + dhcp)
+        elif job == "move":
+            ends = []
+            for key, text in (("from", "Pick the server or pair to move away from."), ("to", "Pick the server or pair to move to.")):
+                if not body.get(key):
+                    raise Wrong(text, key)
+                ends.append(field(body, key, DHCP))
+            if ends[0] == ends[1]:
+                raise Wrong("That is the one you move away from. Pick another.", "to")
+            args += ["--from=" + ends[0], "--to=" + ends[1],
+                     *("--subnet=" + n for n in networks(field(body, "subnet", r"[0-9a-zA-Z.:/,\s-]+", True)))]
         elif job == "lists":
             args += ["--name=" + field(body, "name", r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}"),
                      "--action=" + field(body, "action", "block|allow"),
@@ -209,6 +231,8 @@ def command(action, body, files):
         args = ["runs"]
     elif action == "servers":
         args = ["demo", "servers"]
+    elif action == "names":
+        args = ["move", "names"]
     elif action == "check":
         if type(body.get("ask", False)) is not bool:
             raise ValueError("Choose whether to ask the server.")
@@ -390,7 +414,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(415, "Send JSON.")
         action = self.path.removeprefix("/api/")
         if not self.path.startswith("/api/") or action not in (
-                "owner", "files", "plan", "start", "runs", "history", "clear", "check", "servers", "compare", *HOST_JOBS):
+                "owner", "files", "plan", "start", "runs", "history", "clear", "check", "servers", "names", "compare", *HOST_JOBS):
             return self.error(404, "Not found.")
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -492,7 +516,7 @@ class Handler(BaseHTTPRequestHandler):
     def stream(self, args, preview, hide, digest):
         hub = self.server
         self.begin()
-        last, dropped, check = None, False, ""
+        last, dropped, check, held = None, False, "", args[:2] == ["move", "clear"] and bool(preview)
         try:
             with subprocess.Popen(["./niosx", *args], cwd=ROOT, env=dict(hub.env, NIOSX_KEY_HASH=digest),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -505,12 +529,20 @@ class Handler(BaseHTTPRequestHandler):
                     elif item.get("done") is True:
                         last = item
                         if args[1] in ("plan", "retire-plan") and args[0] != "demo" or args[0] == "end" and preview:
-                            check = field(json.loads(line), "check", r"[0-9a-f]{16}") if item.get("ok") else ""
+                            data = json.loads(line)
+                            if item.get("ok") and args[0] == "move" and "check" not in data:
+                                preview = None          # nothing to move, so nothing to agree to
+                            else:
+                                check = field(data, "check", r"[0-9a-f]{16}") if item.get("ok") else ""
                     else:
+                        if item.get("step") == "check" and item.get("state") == "fail":
+                            held = False                # it stopped, so this is no preview
                         self.send_line(item)
             if not last or dropped:
                 last = dict(done=True, ok=False, text=UNEXPECTED)
-            elif process.returncode or last.get("ok") is not True:
+            elif held and process.returncode == 1:      # some of it has to wait. The rest can be undone now.
+                process.returncode, last["ok"] = 0, True
+            if process.returncode or last.get("ok") is not True:
                 last["ok"] = False
             elif preview:
                 token = secrets.token_urlsafe(18)

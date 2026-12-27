@@ -396,6 +396,54 @@ class Lab(unittest.TestCase):
         self.world(lambda w: w["services"]["s-alex-201-dns"].update(state="started"))
         self.assertEqual(self.wait("done", "failed")["state"], "done")
 
+    def test_a_restart_right_after_the_last_step(self):
+        """The app dies at the moment the scripts call it ready."""
+        self.ready()
+        hosts, real = self.http.hosts, self.http.hosts.script
+        kept = {}
+        def script(job, args, **env):
+            answer = real(job, args, **env)
+            if "READY" in answer[1]:
+                kept.update(record=(hosts.pending / "201.json").exists(), jobs=hosts.path.read_text())
+            return answer
+        with patch.object(hosts, "script", script):
+            self.request("host-build", dict(services=["dns"]))
+            self.assertEqual(self.wait("done", "failed")["state"], "done", self.lines)
+        self.assertTrue(kept["record"] or json.loads(kept["jobs"])[-1]["state"] == "done", "nothing says any more that it was built")
+        self.assertFalse((hosts.pending / "201.json").exists())
+        self.assertEqual(json.loads(hosts.path.read_text())[-1]["state"], "done")
+
+    def test_one_step_left(self):
+        self.ready()
+        bad = self.lab / "bin/genisoimage"
+        good = bad.read_text()
+        (self.lab / "before" / "qm-start").write_text("(folder / 'bin/genisoimage').write_text('#!/bin/sh\\nexit 1\\n')")
+        self.request("host-build", dict(services=["dns"]))
+        job = self.wait("done", "failed")
+        self.assertEqual((job["state"], job.get("built")), ("failed", True), job)
+        self.assertIn("One step is left", job["text"])
+        self.assertTrue(all(end for _, end in job["times"]))
+        self.assertTrue(self.request("/api/host-list")["hosts"][0]["on"])
+        bad.write_text(good)
+        self.request("host-again", dict(id=job["id"]))
+        self.assertEqual(self.wait("done", "failed")["state"], "done")
+        self.assertNotIn("token", (self.lab / "vz/template/iso/seed-niosx-201.iso").read_text())
+
+    def test_turn_on_with_a_token_that_went_away(self):
+        self.built()
+        self.world(lambda w: w["vms"]["201"].update(status="stopped"))
+        with patch.object(self.http.hosts, "need_setup", lambda: self.http.hosts.token.unlink()):      # gone after the check
+            self.request("host-start", dict(vmid="201"))
+        self.assertEqual(self.wait("done", "failed")["state"], "done")
+        self.assertEqual(self.world()["vms"]["201"]["status"], "running")
+
+    def test_a_name_that_is_there_already(self):
+        self.built(shown="alex-201")
+        for body in (dict(name="alex-201"), dict(shown="alex-201")):
+            self.assertIn("a host named alex-201 already", self.request("host-build", dict(dict(services=["dns"]), **body), 400)["error"])
+        self.world(lambda w: (w["vms"].clear(), w["hosts"].clear(), w["services"].clear()))
+        self.http.hosts.check_free("alex-201")          # gone from Proxmox: the name is free again
+
 
 class Queue(unittest.TestCase):
     """The list of jobs, without doing any."""
@@ -429,6 +477,17 @@ class Queue(unittest.TestCase):
         self.assertEqual(self.request("host-build", body), first)
         self.assertEqual(len(self.http.hosts.jobs), 1)
         self.request("host-build", dict(body, request="no"), 400)
+
+    def test_a_second_tab(self):
+        body = dict(services=["dns"], shown="alex-205")
+        self.request("host-build", dict(body, request="ab" * 12))
+        for again in (dict(body, request="cd" * 12), dict(services=["dns"], name="alex-205")):
+            refused = self.request("host-build", again, 400)
+            self.assertEqual((refused["field"], refused["error"][:32]), ("name", "alex-205 is being built already."))
+        self.assertEqual(len(self.http.hosts.jobs), 1)
+        with patch.object(self.http.hosts, "read", lambda: dict(hosts=[], next="205", problem="")):
+            self.assertEqual(self.http.hosts.list()["next"], "206", "the page offers the next one")
+        self.request("host-build", dict(body, shown="alex-206"))
 
 
 class PracticeHosts(unittest.TestCase):
@@ -563,6 +622,75 @@ class Practice(unittest.TestCase):
         self.request("history", {})
         self.assertEqual(len(self.lines), 1)
         self.request("owner", dict(owner="bob"))
+
+    def test_move(self):
+        self.request("owner", dict(owner="alex"))
+        names = [line for line in self.names_of() if "name" in line]
+        self.assertEqual({n["name"]: n["target"] for n in names}, {"old-pair": True, "alex-253": True, "alex-254": True, "branch-dhcp": True,
+                                                                   "grid-member": False, "old-dhcp-1": False, "old-dhcp-2": False})
+        ids = {n["name"]: n["id"] for n in names}
+        fields = dict(job="move", **{"from": ids["old-pair"], "to": ids["alex-254"]})
+        for change, name in ((dict(to=""), "to"), (dict(to=ids["old-pair"]), "to"), (dict(to="--apply"), "to"), (dict([("from", None)]), "from"),
+                             (dict(subnet="192.0.2.0"), "subnet"), (dict(subnet="192.0.2.1/24"), "subnet"), (dict(subnet="$(id)"), "subnet"),
+                             (dict(subnet="192.0.2.0/24\n--apply"), "subnet")):
+            with self.subTest(change=change):
+                self.assertEqual(self.request("plan", dict(fields, **change), 400)["field"], name)
+        self.assertFalse(self.request("plan", dict(fields, **{"from": ids["branch-dhcp"]}))["ok"], "a range whose network is elsewhere")
+        nothing = self.request("plan", dict(fields, **{"from": ids["alex-253"]}))
+        self.assertEqual((nothing["ok"], "confirm" in nothing), (True, False), "nothing to move, nothing to agree to")
+        self.assertFalse(self.request("plan", dict(fields, subnet="198.51.100.128/26"))["ok"], "all of it has to stay")
+
+        # One network has to stay. The rest moves, and undo puts back exactly that.
+        self.undo(self.apply(dict(fields, to=ids["branch-dhcp"])))
+        before = self.objects()
+        self.assertEqual(before["ipam/subnet/boston"]["dhcp_host"], ids["old-pair"])
+        start = self.planned(fields)
+        self.assertIn(("blocked", "fail"), [(line.get("step"), line.get("state")) for line in self.lines])
+        self.request("start", dict(start, subnet="198.51.100.0/26"), 409)
+        result = self.request("start", self.planned(fields))
+        self.assertFalse(result["ok"], "part of it was held back")
+        row = self.request("history", {}) and self.lines[0]
+        self.assertEqual((row["job"], row["state"], row["made"], row["run"]), ("move", "partial", 4, result["run"]))
+        self.undo(dict(job="move", run=result["run"]))
+        self.assertEqual(self.objects(), before)
+        self.assertEqual(self.request("clear", dict(job="move", run="move-20260101-000000-ffff"))["ok"], False, "no such move")
+        self.assertNotIn("confirm", self.lines[-1])
+
+        # Moved during a call: undone with the demo.
+        demo = self.apply(dict(DEMO, job="demo"))["run"]
+        self.apply(dict(fields, to=ids["branch-dhcp"], call=demo))
+        self.undo(dict(job="end", run=demo))
+        self.assertEqual(self.objects(), before)
+
+    def names_of(self):
+        self.request("names", {})
+        return self.lines
+
+    def test_an_undo_that_has_to_wait(self):
+        """The answer to one change was lost. The rest can still be undone from the page, and that one later."""
+        self.request("owner", dict(owner="alex"))
+        fields = dict(job="move", **{"from": "dhcp/ha_group/old", "to": "dhcp/host/903"})
+        run = self.apply(fields)
+        path = self.root / "practice" / "runs" / (run["run"] + ".json")
+        def edit(change):
+            record = json.loads(path.read_text())
+            change(record["made"])
+            path.write_text(json.dumps(record))
+        edit(lambda made: made[-1].update(state="sending"))
+        preview = self.request("clear", run)
+        self.assertTrue(preview["ok"] and preview["confirm"], self.lines)
+        self.assertIn("fail", [line.get("state") for line in self.lines])
+        done = self.request("clear", dict(run, dry_run=False, confirm=preview["confirm"]))
+        self.assertEqual((done["ok"], len(json.loads(path.read_text())["made"])), (False, 1))
+        store = self.root / "practice" / "portal.json"
+        objects = json.loads(store.read_text())
+        objects[json.loads(path.read_text())["made"][0]["id"]]["dhcp_host"] = "dhcp/ha_group/old"
+        store.write_text(json.dumps(objects))
+        preview = self.request("clear", run)
+        self.assertFalse(self.request("clear", dict(run, dry_run=False, confirm=preview["confirm"]))["ok"], "looked at once, not yet sure")
+        edit(lambda made: made[0].update(seen=made[0]["seen"] - 61))
+        self.undo(run)
+        self.assertEqual(json.loads(path.read_text())["status"], "cleared")
 
     def test_the_wrong_field_is_named(self):
         for change, name in ((dict(name="bad name"), "name"), (dict(where="bad zone"), "where"), (dict(value=""), "value")):

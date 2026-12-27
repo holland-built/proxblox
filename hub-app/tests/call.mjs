@@ -1,6 +1,7 @@
 // One whole customer call on the real page and the real server in practice mode. Used by page.mjs and practice.mjs.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
+import {readdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {createRequire} from 'node:module'
 
 const root = execFileSync('npm', ['root', '-g'], {encoding: 'utf8'}).trim()
@@ -304,5 +305,115 @@ export async function wholeHost(hand, {picture} = {}) {
     await press('Yes, it is the same')
     await see('Saved. Proxmox answers and is ready.', slow)
     await see('pve.example.com')
+    await check()
+}
+
+// Move DHCP to a host from the list, with a network that has to stay. Then an answer that got lost, and undo. folder: where practice keeps its files.
+export async function wholeMove({page, idle, see, check, press, go, fill, heading, agree}, folder, {picture} = {}) {
+    const slow = {timeout: 60000}
+    const from = page.locator('select[name=from]'), to = page.locator('select[name=to]')
+    const picked = node => node.evaluate(node => node.selectedOptions[0].text)
+    const focus = () => page.evaluate(() => document.activeElement.name)
+    const only = value => fill('Only these networks (optional)', value)
+    const change = (file, act) => { const data = JSON.parse(readFileSync(folder + file)); act(data); writeFileSync(folder + file, JSON.stringify(data)) }
+    const record = () => 'runs/' + readdirSync(folder + 'runs').filter(name => /^move-.*\.json$/.test(name)).sort().at(-1)
+    const undo = async () => { await press(/^Undo: /); await page.locator('.big').waitFor() }
+
+    await page.getByRole('link', {name: 'Move DHCP here: sample-254'}).waitFor(slow)
+    assert.equal(await page.getByRole('link', {name: /^Move DHCP here/}).count(), 1, 'only a host that is on and runs DHCP')
+    await go('Move DHCP here: sample-254')
+    await heading('Move DHCP')
+    await idle()
+    assert.equal(await page.locator('.jobs a').first().innerText(), 'Move DHCP')
+    assert.equal(await picked(to), 'sample-254')
+    const names = node => node.evaluate(node => [...node.options].slice(1).map(option => option.text))
+    const all = ['old-pair (HA pair)', 'branch-dhcp', 'grid-member', 'old-dhcp-1 (in pair old-pair)', 'old-dhcp-2 (in pair old-pair)', 'sample-253', 'sample-254']
+    assert.deepEqual(await names(from), all)
+    assert.deepEqual(await names(to), ['old-pair (HA pair)', 'branch-dhcp', 'sample-253', 'sample-254'], 'only what can be moved to')
+    await press('See the plan')
+    await see('Pick the server or pair to move away from.')
+    await idle()
+    assert.equal(await focus(), 'from')
+    await from.selectOption({label: 'sample-254'})
+    assert.equal(await picked(to), 'Pick a server or pair', 'not to itself')
+    await to.selectOption({label: 'sample-253'})
+    await press('See the plan')
+    await see('sample-254 serves no networks or DHCP ranges. There is nothing to move.')
+    await from.selectOption({label: 'old-pair (HA pair)'})
+    await to.selectOption({label: 'sample-254'})
+    for (const [value, words] of [['198.51.100.0/99', '198.51.100.0/99 is not a network and its size, such as 192.0.2.0/24.'], ['203.0.113.0/24', 'Not on the server you move from: 203.0.113.0/24.']]) {
+        await only(value)
+        await press('See the plan')
+        await see(words)
+        await idle()
+        assert.equal(await focus(), 'subnet')
+    }
+    await only('198.51.100.128/26')
+    await press('See the plan')
+    await see(/^Network 198\.51\.100\.128\/26 \(austin\) stays on old-pair, because its DHCP range .* is on branch-dhcp\. Move that range first\.$/)
+    await only('198.51.100.0/26')
+    await press('See the plan')
+    await see('1 network and 1 DHCP range will move from old-pair to sample-254.')
+    await page.getByRole('button', {name: 'Move 1 network', exact: true}).waitFor()
+    await press('Cancel')
+    await heading('Move DHCP')
+    await idle()
+    assert.deepEqual([await picked(from), await picked(to), await page.locator('textarea').inputValue()], ['old-pair (HA pair)', 'sample-254', '198.51.100.0/26'], 'Cancel keeps what was picked')
+    await only('')
+    await press('See the plan')
+    await see('2 networks and 2 DHCP ranges will move from old-pair to sample-254.')
+    await see(/^Leases do not move\. A device keeps its address until it renews\./)
+    await heading('What stays, and why')
+    await see(/^Network 198\.51\.100\.128\/26 \(austin\) stays on old-pair/)
+    await see(/^DHCP range 198\.51\.100\.100-198\.51\.100\.120 has no server set/)
+    await heading('Will be moved')
+    await check()
+    if (picture) await page.screenshot({path: picture, fullPage: true})
+    await press('Move 2 networks')
+    await heading('Not everything was moved')
+    assert.deepEqual(await page.locator('.items').evaluateAll(lists => lists.map(list => list.children.length)), [4, 1], 'four moved, one did not')
+    await check()
+
+    // The answer to the last change got lost: that one needs a person, and the rest can still be undone.
+    change(record(), run => { run.made.at(-1).state = 'sending' })
+    await go('See Undo')
+    await see(/^Network 198\.51\.100\.0\/26 \(boston\), .* and 2 more moved from old-pair to sample-254\. 1 needs a second look\. Not everything was moved$/)
+    await undo()
+    await see('3 things will be put back as before.')
+    await see(/^The answer to moving DHCP range 198\.51\.100\.70-198\.51\.100\.90 was lost/)
+    await press('Undo')
+    await heading('Not everything was put back')
+    await see(/^Network 198\.51\.100\.0\/26 \(boston\) is back on old-pair$/)
+    await check()
+    change('portal.json', objects => { objects['ipam/range/denver-1'].dhcp_host = objects['ipam/subnet/denver'].dhcp_host })
+    await go('See Undo')
+    await see(/^Not put back yet: DHCP range 198\.51\.100\.70/)
+    await undo()
+    await see('Nothing can be put back yet.')
+    await press('Undo')
+    await heading('Nothing was put back')
+    await see(/Undo it again in a minute to make sure it stays there\.$/)
+    change(record(), run => { run.made[0].seen -= 61 })
+    await go('See Undo')
+    await undo()
+    await press('Undo')
+    await see(/^Undone/)
+    await see('Nothing to undo. Nothing you made here is left.')
+
+    // Without anything that has to stay.
+    await go('Make changes')
+    await heading('Move DHCP')
+    await idle()
+    await from.selectOption({label: 'old-pair (HA pair)'})
+    await to.selectOption({label: 'branch-dhcp'})
+    await press('See the plan')
+    await see('DHCP range 198.51.100.140-198.51.100.160 is already on branch-dhcp.')
+    await press('Move 3 networks')
+    await see(/ and 3 more moved from old-pair to branch-dhcp\.$/)
+    await press(/^Undo: /)
+    await see('5 things will be put back as before.')
+    await press('Undo')
+    await see(/^Undone: Network/)
+    await see('Nothing to undo. Nothing you made here is left.')
     await check()
 }

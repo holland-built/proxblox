@@ -16,6 +16,8 @@
 !scripts/site_retag.py
 !scripts/site_retire.py
 !scripts/site_end.py
+!scripts/site_move.py
+!scripts/move_ha_group.py
 !scripts/demo-template.json
 !scripts/portal.py
 !hub-app/server.py
