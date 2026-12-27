@@ -300,7 +300,9 @@ export async function wholeHost(hand, {picture} = {}) {
     await see('Use a name or an IP address, without spaces.')
     await fill('Proxmox address', 'pve.example.com')
     await press('Save and check')
-    await see('Saved. Proxmox answers and is ready.')
+    await heading('Is this your Proxmox?', slow)
+    await press('Yes, it is the same')
+    await see('Saved. Proxmox answers and is ready.', slow)
     await see('pve.example.com')
     await check()
 }

@@ -6,6 +6,7 @@ from unittest.mock import patch
 APP = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(APP), str(APP.parent / "tests")]
 import server
+import lab
 from harness import STUBS
 
 DEMO = dict(name="sample", region="Europe", server="")
@@ -178,7 +179,8 @@ class Hosts(unittest.TestCase):
 
     def ready(self, **env):
         self.http.env.update({k: v for k, v in env.items()})
-        return self.request("host-settings", SETTINGS)
+        first = self.request("host-settings", SETTINGS)
+        return self.request("host-settings", dict(SETTINGS, fingerprint=first["confirm"])) if "confirm" in first else first
 
     def test_settings(self):
         self.assertFalse(self.request("/api/hosts")["setup"]["ready"])
@@ -196,13 +198,6 @@ class Hosts(unittest.TestCase):
         self.assertEqual(setup["missing"], [server.hosts.NO_TOKEN])
         self.assertIn("join token", self.request("host-build", dict(services=["dns"]), 400)["error"])
         self.request("host-settings", SETTINGS, 403, {"Sec-Fetch-Site": "cross-site", "Content-Type": "application/json"})
-
-    def test_trust(self):
-        self.http.hosts.known.write_text("old")
-        self.ready()
-        self.assertTrue(self.http.hosts.known.exists())
-        self.request("host-settings", dict(SETTINGS, trust=True))
-        self.assertFalse(self.http.hosts.known.exists())
 
     def test_unreachable(self):
         self.assertIn("Cannot reach Proxmox", self.ready(STUB_SSH_FAIL="1")["problem"])
@@ -265,11 +260,175 @@ class Hosts(unittest.TestCase):
         self.http.hosts.closed = True
 
     def test_plain_words(self):
-        for output, want in (("@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.", "installed again"),
+        for output, want in (("@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.", "new fingerprint"),
                              ("root@pve: Permission denied (publickey).", "refused the key"), ("sudo: a password is required", "sudo without"),
                              ("ssh: connect to host pve port 22: Operation timed out", "Cannot reach Proxmox"),
                              ("!! 'x' already exists in this shared tenant", "already taken"), ("something else", "unexpectedly")):
             self.assertIn(want, server.hosts.explain(output))
+
+
+class Lab(unittest.TestCase):
+    """The host jobs from page to machine: the scripts really run, against tests/lab.py."""
+    practice = False
+    request, wait, ready = Server.request, Hosts.wait, Hosts.ready
+
+    def setUp(self):
+        Hosts.setUp(self)
+        self.lab = lab.make(self.root.parent / "lab")
+        self.http.env.update(PATH=str(self.lab / "bin") + os.pathsep + os.environ["PATH"], NIOSX_POLL="0")
+
+    def world(self, change=None):
+        with lab.World(self.lab) as world:
+            if change:
+                change(world)
+            return json.loads(json.dumps(world))
+
+    def built(self, **more):
+        self.ready()
+        self.request("host-build", dict(dict(services=["dns"]), **more))
+        self.assertEqual(self.wait("done", "failed")["state"], "done", self.lines)
+        return next(h for h in self.request("/api/host-list")["hosts"] if h["vmid"] == "201")
+
+    def test_build_and_remove(self):
+        row = self.built()
+        self.assertEqual((row["name"], row["built"], row["on"], row["services"]), ("alex-201", True, True, ["dns"]))
+        plan = self.request("host-remove", dict(vmid="201"))
+        self.assertEqual((plan["machine"], plan["portal"], plan["services"]), (True, "alex-201", ["DNS"]))
+        self.request("host-remove", dict(vmid="201", confirm=plan["confirm"]))
+        self.assertEqual(self.wait("done", "failed")["state"], "done", self.lines)
+        self.assertEqual(self.world(), dict(vms={}, hosts={}, services={}, state={}))
+        self.assertEqual(self.request("/api/host-list")["hosts"], [])
+
+    def test_a_machine_with_an_old_number(self):
+        """A build failed, its machine was replaced by hand, and the newcomer has the same number and name."""
+        self.ready(LAB_PORTAL_FAILS="")
+        (self.lab / "before" / "qm-importdisk").write_text("sys.exit(1)")
+        self.request("host-build", dict(services=["dns"]))
+        job = self.wait("failed")
+        self.world(lambda w: w["vms"]["201"].update(description="the password vault", status="running"))
+        before = self.world()
+        row = self.request("/api/host-list")["hosts"][0]
+        self.assertEqual((row["vmid"], row["built"]), ("201", False))
+        for path in ("host-remove", "host-start"):
+            self.assertIn("did not build", self.request(path, dict(vmid="201"), 400)["error"])
+        self.request("host-again", dict(id=job["id"]))
+        self.assertIn("did not build", self.wait("failed")["text"])
+        self.assertEqual(self.world(), before)
+
+    def test_changes_after_the_preview(self):
+        self.built()
+        plan = self.request("host-remove", dict(vmid="201"))
+        self.world(lambda w: w["hosts"].update(other=w["hosts"].pop("host201")))
+        before = self.world()
+        self.request("host-remove", dict(vmid="201", confirm=plan["confirm"]))
+        self.assertIn("changed since you looked", self.wait("failed")["text"])
+        self.assertEqual(self.world(), before)
+
+    def test_fingerprints(self):
+        known = self.http.hosts.known
+        known.write_text("other.example.com ssh-ed25519 " + lab.KEY + "\n")
+        first = self.request("host-settings", SETTINGS)
+        self.assertRegex(first["confirm"], "^SHA256:.{43}$")
+        self.assertFalse(first["ready"])
+        self.assertNotIn("pve.example.com", known.read_text(), "accepted before anybody looked")
+        self.assertIn("settings first", self.request("host-build", dict(services=["dns"]), 400)["error"])
+        self.assertTrue(self.request("host-settings", dict(SETTINGS, fingerprint=first["confirm"]))["ready"])
+        self.assertIn("StrictHostKeyChecking yes", (self.http.hosts.private / "ssh_config").read_text())
+        (self.lab / "host-key").write_text(lab.KEY[:-4] + "1111")           # another machine answers now
+        kept = known.read_text()
+        for wrong in (first["confirm"], "SHA256:" + "A" * 43):
+            self.assertEqual(self.request("host-settings", dict(SETTINGS, fingerprint=wrong), 400)["field"], "fingerprint")
+        for wrong in ("yes", True, "SHA256:"):
+            self.request("host-settings", dict(SETTINGS, fingerprint=wrong), 400)
+        self.request("host-settings", dict(SETTINGS, trust=True))
+        self.assertEqual(known.read_text(), kept)
+        new = next(iter(self.http.hosts.scan("pve.example.com")))
+        self.assertEqual(self.request("host-settings", dict(SETTINGS, fingerprint=new))["fingerprint"], new)
+        self.assertEqual(known.read_text().splitlines()[0], kept.splitlines()[0], "another address lost its key")
+        self.assertEqual(len(known.read_text().splitlines()), 2)
+        self.assertIn("confirm", self.request("host-settings", dict(SETTINGS, proxmox="new.example.com")), "a new address is a first time")
+
+    def test_a_removal_that_left_the_seed(self):
+        self.built()
+        seed = self.lab / "vz/template/iso/seed-niosx-201.iso"
+        (self.lab / "before" / "qm-destroy").write_text("p = folder / 'vz/template/iso/seed-niosx-201.iso'; p.unlink(); p.mkdir()")
+        plan = self.request("host-remove", dict(vmid="201"))
+        self.request("host-remove", dict(vmid="201", confirm=plan["confirm"]))
+        job = self.wait("failed")
+        self.assertIn("start disk", job["text"])
+        seed.rmdir()
+        seed.write_text("token")
+        row = self.request("/api/host-list")["hosts"][0]                    # still there to finish, even without the job
+        self.assertEqual((row["name"], row["built"], row["gone"]), ("alex-201", True, True))
+        self.assertNotIn("gone", self.request("host-remove", dict(vmid="201")))
+        self.request("host-again", dict(id=job["id"]))
+        self.assertEqual(self.wait("done", "failed")["state"], "done", self.lines)
+        self.assertFalse(seed.exists())
+        self.assertEqual(self.request("/api/host-list")["hosts"], [])
+
+    def test_a_service_from_somewhere_else(self):
+        self.built()
+        self.world(lambda w: w["services"].update(x=dict(name="made by hand", type="ntp", pool="pool201", state="started")))
+        self.assertIn("outside Proxblox", self.request("host-remove", dict(vmid="201"), 400)["error"])
+        self.http.env["LAB_PORTAL_FAILS"] = "detail_services"
+        self.assertIn("Portal did not answer", self.request("host-remove", dict(vmid="201"), 400)["error"])
+
+    def test_a_look_at_the_list_during_a_removal(self):
+        self.built()
+        plan = self.request("host-remove", dict(vmid="201"))
+        (self.lab / "before" / "tofu-show").write_text("time.sleep(1.5)")
+        (self.http.hosts.terraform / "td.plan").write_text("the plan of a removal somewhere else")
+        self.request("host-remove", dict(vmid="201", confirm=plan["confirm"]))
+        while self.request("/api/hosts")["jobs"][-1]["state"] in ("queued", "running"):
+            self.request("/api/host-list")
+        self.assertEqual(self.request("/api/hosts")["jobs"][-1]["state"], "done", self.lines)
+        self.assertTrue((self.http.hosts.terraform / "td.plan").exists(), "a list threw away a plan")
+
+    def test_ready_is_ready(self):
+        self.ready(LAB_SERVICE="starting")
+        self.request("host-build", dict(services=["dns"]))
+        for _ in range(600):
+            if self.world()["services"]:
+                break
+            time.sleep(.05)
+        time.sleep(1.5)
+        self.assertEqual(self.request("/api/hosts")["jobs"][-1]["state"], "running", "ready too early")
+        self.world(lambda w: w["services"]["s-alex-201-dns"].update(state="started"))
+        self.assertEqual(self.wait("done", "failed")["state"], "done")
+
+
+class Queue(unittest.TestCase):
+    """The list of jobs, without doing any."""
+    practice = False
+    request, ready = Server.request, Hosts.ready
+
+    def setUp(self):
+        with patch.object(server.hosts.Hosts, "work", lambda self: None):
+            Hosts.setUp(self)
+        self.ready()
+
+    def jobs(self, *states):
+        self.http.hosts.jobs = [dict(id=str(n), kind="build", state=state, vmid="", name="", text="", times=[], asked=0, ended=0)
+                                for n, state in enumerate(states)]
+
+    def test_what_is_not_finished_is_kept(self):
+        self.jobs("failed", "running", *["done"] * 25)
+        self.request("host-build", dict(services=["dns"]))
+        jobs = self.http.hosts.jobs
+        self.assertEqual([j["state"] for j in jobs[:2]], ["failed", "running"])
+        self.assertEqual((len([j for j in jobs if j["state"] == "done"]), jobs[-1]["state"]), (20, "queued"))
+
+    def test_trying_again_waits_its_turn(self):
+        self.jobs("failed", *["queued"] * 5)
+        self.assertIn("Five are waiting", self.request("host-again", dict(id="0"), 400)["error"])
+        self.assertEqual(self.http.hosts.jobs[0]["state"], "failed")
+
+    def test_the_same_press_twice(self):
+        body = dict(services=["dns"], name="alex-one", request="ab" * 12)
+        first = self.request("host-build", body)
+        self.assertEqual(self.request("host-build", body), first)
+        self.assertEqual(len(self.http.hosts.jobs), 1)
+        self.request("host-build", dict(body, request="no"), 400)
 
 
 class PracticeHosts(unittest.TestCase):
@@ -318,13 +477,10 @@ class PracticeHosts(unittest.TestCase):
         self.assertFalse(Path(os.environ["STUB_LOG"]).exists(), "Practice used a real tool")
 
     def test_a_host_from_the_typed_command(self):
-        """Its services are on record elsewhere, so removing it here would leave them running."""
-        real = self.http.hosts.run
-        def run(args, *more, **env):
-            code, output = real(args, *more, **env)
-            return code, "\n".join(line for line in output.splitlines() if "bloxone_infra_service" not in line)
-        with patch.object(self.http.hosts, "run", run):
-            self.assertIn("outside this app", self.request("host-remove", dict(vmid="251"), 400)["error"])
+        """Nothing here says which machine it is, so it is only shown."""
+        self.assertFalse(self.names()["alex-251"]["built"])
+        for path in ("host-remove", "host-start"):
+            self.assertIn("did not build", self.request(path, dict(vmid="251"), 400)["error"])
         self.assertIn("alex-251", self.names())
 
     def test_restart_in_the_middle(self):

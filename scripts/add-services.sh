@@ -44,7 +44,7 @@ case "$KEY" in
 esac
 
 # validate requested services against what the tenant actually offers
-APPS=$(curl -s --max-time 20 -H "Authorization: Token $KEY" "$CSP/api/infra/v1/applications" \
+APPS=$(NIOSX_MAX_TIME=20 niosx_get "$CSP/api/infra/v1/applications" | sed '$d' \
        | python3 -c 'import sys,json;print(",".join(json.load(sys.stdin).get("results",{}).get("applications",[])))' 2>/dev/null || true)
 if [ -n "$APPS" ]; then
   for want in $(printf '%s' "$SERVICES" | tr ',' ' '); do
@@ -57,6 +57,8 @@ else
   echo "!! could not verify service names with CSP (continuing)" >&2
 fi
 
+niosx_own "$VMID" || exit 1
+
 # MAC of the VM (explicit failure, not masked by pipefail)
 if ! VMCONF=$(ssh "$PVE" "$PVE_SUDO qm config $VMID" 2>&1); then
   echo "!! could not read config for VM $VMID on $PVE:" >&2
@@ -67,9 +69,9 @@ MAC=$(printf '%s\n' "$VMCONF" | sed -nE 's/^net0:.*virtio=([0-9A-Fa-f:]{17}).*/\
 
 # one server-side filtered lookup — returns id + pool for this host only
 lookup() {
-  curl -s --max-time 40 -G -H "Authorization: Token $KEY" \
+  NIOSX_MAX_TIME=40 niosx_get -G \
        --data-urlencode "_filter=mac_address==\"$MAC\"" \
-       "$CSP/api/infra/v1/detail_hosts" \
+       "$CSP/api/infra/v1/detail_hosts" | sed '$d' \
   | python3 -c '
 import sys,json
 try: d=json.load(sys.stdin)
@@ -92,15 +94,14 @@ EOF2
 done
 [ -n "${POOL:-}" ] || { echo "!! timed out waiting for VM $VMID to register in CSP" >&2; exit 1; }
 echo ">> registered. pool_id = infra/pool/$POOL"
+niosx_drop_token "$VMID" "$LABEL"
 
 # Rename away from the generated ZTP name. PATCH returns 501; PUT needs pool_id.
 if [ -n "${HOSTID:-}" ]; then
   BODY=$(python3 -c 'import json,sys; print(json.dumps({"display_name": sys.argv[1], "pool_id": sys.argv[2]}))' \
            "$LABEL" "infra/pool/$POOL")
-  rc=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --max-time 40 \
-        -H "Authorization: Token $KEY" -H 'Content-Type: application/json' \
-        -d "$BODY" \
-        "$CSP/api/infra/v1/hosts/$HOSTID" || echo 000)
+  rc=$(NIOSX_MAX_TIME=40 niosx_get -o /dev/null -X PUT -H 'Content-Type: application/json' \
+        -d "$BODY" "$CSP/api/infra/v1/hosts/$HOSTID" | tail -n 1) || rc=000
   if [ "$rc" = "200" ]; then echo ">> renamed host in CSP to $LABEL"
   else echo "!! rename failed (HTTP $rc) — continuing; host keeps its ZTP name" >&2; fi
 fi

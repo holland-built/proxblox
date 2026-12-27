@@ -199,8 +199,7 @@ csp_key() {                 # prints the CSP API key, or explains why it cannot
 APPS=""; APPS_SRC=""
 fetch_apps() {
   k=$(csp_key) || return 2
-  body=$(curl -s -w '\n%{http_code}' --max-time 20 -H "Authorization: Token $k" \
-          "$CSP/api/infra/v1/applications" || true)
+  body=$(KEY=$k NIOSX_MAX_TIME=20 niosx_get "$CSP/api/infra/v1/applications" || true)
   code=$(printf '%s' "$body" | tail -1)
   case "$code" in
     200)
@@ -263,6 +262,9 @@ if [ -n "$JOINTOKEN" ]; then
     *) echo "!! that does not look like a join token (should end in .ibjt)." >&2
        echo "   Get one: Portal > System > Administration > Join Tokens" >&2; exit 1 ;;
   esac
+  case "$JOINTOKEN" in
+    *[!A-Za-z0-9._-]*) echo "!! that does not look like a join token (letters, digits, dot, hyphen and underscore only)." >&2; exit 1 ;;
+  esac
 fi
 
 # If services will be started: prove the key works and check the names BEFORE
@@ -306,8 +308,10 @@ if [ -n "$RESUME" ]; then
 
   # Only touch a VM that is plainly ours: it carries our seed ISO, or it is
   # named with this OWNER's prefix. Anything else gets left alone.
+  # One built since build IDs exist has to be exactly the machine on record.
+  niosx_own "$VMID" || exit 1
   OURS=0
-  if [ "$HAS_SEED" = 1 ]; then OURS=1; fi
+  if [ "$HAS_SEED" = 1 ] || [ -n "$B_ID" ]; then OURS=1; fi
   case "$EX_NAME" in "$OWNER"-*) OURS=1 ;; esac
   if [ "$OURS" != 1 ]; then
     echo "!! VM $VMID is \"$EX_NAME\" — it has no niosx seed and does not start with \"$OWNER-\"." >&2
@@ -333,10 +337,12 @@ if [ -n "$RESUME" ]; then
     echo "!! this VM still needs a join seed, but no join token is configured." >&2
     echo "   Put one in $TOKEN_FILE (it ends in .ibjt)." >&2; exit 1
   fi
-  if [ "$HAS_SEED" != 1 ]; then
+  if [ "$HAS_SEED" != 1 ] || [ -n "$OPT_CONFIRM" ]; then
     # matched by name only — make a human agree before we start changing it
     if [ -n "$OPT_CONFIRM" ]; then           # no terminal, but the exact name was given
       [ "$OPT_CONFIRM" = "$NAME" ] || { echo "!! --confirm '$OPT_CONFIRM' is not this VM's name ($NAME). Nothing changed." >&2; exit 2; }
+    elif [ -n "$B_ID" ]; then
+      :                                      # its build ID says it is ours
     elif [ -t 0 ]; then
       printf 'Resume this VM? [y/N]: '; read -r yn || yn=""
       case "$yn" in y|Y|yes|YES) ;; *) echo "Aborted — nothing changed."; exit 2 ;; esac
@@ -387,6 +393,8 @@ NAME=${NAME:-$OWNER-$VMID}
 niosx_check_name "$NAME" "name"
 
 if [ -z "$RESUME" ]; then
+  niosx_build_load "$VMID" || exit 1
+  niosx_same_host "$VMID" || exit 1
   # If the caller pinned a VMID, say something useful *before* shipping the
   # image. (Auto-allocated ids already skip anything occupied.)
   if EXIST=$(ssh "$PVE" "$PVE_SUDO qm config $VMID" 2>/dev/null); then
@@ -409,7 +417,7 @@ if [ -z "$RESUME" ]; then
   # answers with a bare {} — no "results" key at all — which is a free name,
   # NOT a failed query. Only a non-200 or unparseable body counts as skipped.
   if k=$(csp_key 2>/dev/null); then
-    nm=$(curl -s -w '\n%{http_code}' --max-time 20 -G -H "Authorization: Token $k" \
+    nm=$(KEY=$k NIOSX_MAX_TIME=20 niosx_get -G \
            --data-urlencode "_filter=display_name==\"$NAME\"" \
            "$CSP/api/infra/v1/detail_hosts" || true)
     nm_code=$(printf '%s' "$nm" | tail -1)
@@ -452,6 +460,8 @@ fi
 
 if [ "$NEED_CREATE" = 1 ]; then
   echo ">> 2/6  Build VM $VMID"
+  B_ID=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
+  niosx_build_save "$VMID" "$B_ID" "$NAME" "" ""   # first the record, so nothing we make is ever unknown
   # shellcheck disable=SC2087   # deliberate: these values are expanded locally
   ssh "$PVE" "$PVE_SUDO bash -s" <<EOF
 set -euo pipefail
@@ -462,8 +472,10 @@ qm create $VMID --name "$NAME" --machine q35 --ostype l26 \
   --memory $RAM --balloon $RAM --cores $CORES \
   --scsihw virtio-scsi-single \
   --net0 virtio,bridge=$BRIDGE \
-  --serial0 socket --vga serial0
+  --serial0 socket --vga serial0 \
+  --description "Proxblox build $B_ID"
 EOF
+  niosx_own "$VMID" || exit 1
 else
   echo ">> 2/6  VM $VMID already exists — skipped"
 fi
@@ -473,6 +485,7 @@ if [ "$NEED_DISK" = 1 ]; then
   # shellcheck disable=SC2087   # deliberate: these values are expanded locally
   ssh "$PVE" "$PVE_SUDO bash -s" <<EOF
 set -euo pipefail
+$GUARD
 qm importdisk $VMID "$REMOTE/$BASENAME" $POOL
 qm set $VMID --scsi0 $POOL:vm-$VMID-disk-0,discard=on,ssd=1
 qm set $VMID --boot order=scsi0
@@ -487,29 +500,18 @@ if [ -n "$JOINTOKEN" ]; then
   if [ "$NEED_SEED" = 1 ]; then
     echo ">> 4/6  Build cloud-init join seed + attach (auto-register to CSP)"
     # shellcheck disable=SC2087   # deliberate: these values are expanded locally
-  ssh "$PVE" "$PVE_SUDO bash -s" <<EOF
+    ssh "$PVE" "$PVE_SUDO bash -s" <<EOF
 set -euo pipefail
+$GUARD
 # an appliance that already booted without a seed will never read one: stop it
 if qm status $VMID 2>/dev/null | grep -q running; then
   echo ">> stopping $VMID to attach the join seed"
   qm stop $VMID
   for i in \$(seq 1 30); do qm status $VMID | grep -q stopped && break; sleep 2; done
 fi
-D=/tmp/niosx-seed-$VMID; rm -rf "\$D"; mkdir -p "\$D"; cd "\$D"
-cat > user-data <<YAML
-#cloud-config
-host_setup:
-  jointoken: "$JOINTOKEN"
-YAML
-cat > meta-data <<YAML
-instance-id: niosx-$VMID-\$(date +%s)
-local-hostname: $NAME
-YAML
-genisoimage -quiet -output /var/lib/vz/template/iso/seed-niosx-$VMID.iso -volid cidata -joliet -rock user-data meta-data
-# the seed carries the join token: keep it unreadable and leave no cleartext copy
-chmod 600 /var/lib/vz/template/iso/seed-niosx-$VMID.iso
-cd /; rm -rf "\$D"
-qm set $VMID --ide2 local:iso/seed-niosx-$VMID.iso,media=cdrom
+# the seed carries the join token: unreadable to others, and no copy stays behind
+$(B_ID=${B_ID:-$(date +%s)}; niosx_seed "$VMID" "$NAME" "$JOINTOKEN")
+qm set $VMID --ide2 local:iso/seed-niosx-$VMID.iso,media=cdrom || { rm -f /var/lib/vz/template/iso/seed-niosx-$VMID.iso; exit 1; }
 EOF
   else
     echo ">> 4/6  join seed already attached — skipped"
@@ -517,7 +519,7 @@ EOF
 
   if [ "$NEED_START" = 1 ]; then
     echo ">> 5/6  Start $VMID (leases DHCP, then registers to CSP)"
-    ssh "$PVE" "$PVE_SUDO qm start $VMID"
+    printf '%s\n' 'set -eu' "$GUARD" "qm start $VMID" | ssh "$PVE" "$PVE_SUDO bash -s"
     echo ">> VM $VMID starting + auto-registering."
   else
     echo ">> 5/6  VM $VMID already running — skipped"
@@ -529,11 +531,11 @@ EOF
     mkdir -p "$PENDING_DIR"; chmod 700 "$PENDING_DIR" 2>/dev/null || true
     python3 -c '
 import json, sys
-path, vmid, name, svcs, pve = sys.argv[1:6]
-json.dump({"vmid": vmid, "name": name,
+path, vmid, name, svcs, pve, build = sys.argv[1:7]
+json.dump({"vmid": vmid, "name": name, "build": build,
            "services": "" if svcs == "none" else svcs, "pve": pve},
           open(path, "w"), indent=2)' \
-      "$PENDING_DIR/$VMID.json" "$VMID" "$NAME" "$SERVICES" "$PVE"
+      "$PENDING_DIR/$VMID.json" "$VMID" "$NAME" "$SERVICES" "$PVE" "$B_ID"
     echo ">> 6/6  not waiting — it registers on its own in ~2 min"
     echo ">> DONE. $NAME is building. Services still to start: ${SERVICES}"
     echo "   Check on it: ./niosx check"

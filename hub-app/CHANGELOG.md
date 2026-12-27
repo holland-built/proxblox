@@ -4,6 +4,8 @@
 - All 11 services that the Portal offers can be picked. Network Discovery gets a host of its own.
 - Builds go on when you close the page or restart the Hub. You see five steps with their times, and what to do when one stops.
 - See your hosts, turn one on, put a demo on it, or remove it after checking what goes.
+- Every host gets a random build ID. Proxblox starts, checks and removes only the exact machine it built, and stops when anything changed since you looked.
+- You confirm the fingerprint of your Proxmox once. A changed one is refused until you enter the new fingerprint.
 - New settings: your Proxmox address, login, storage and bridge. Two new key files: an SSH key for Proxmox and a join token. Demos work without them.
 
 # 1.3.1

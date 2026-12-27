@@ -250,7 +250,7 @@ async function mixed({page, see, press, go, fill, heading, agree, idle, open}) {
 }
 
 // What a real Proxmox can do to a person: not there yet, no answer, a build that stops, a machine that is gone.
-async function hostFaults({page, calls, see, check, press, go, heading, open}) {
+async function hostFaults({page, idle, fill, see, check, press, go, heading, open}) {
     const answer = async (path, change, act) => {
         const route = '**/api/' + path
         await page.route(route, async route => {
@@ -272,13 +272,28 @@ async function hostFaults({page, calls, see, check, press, go, heading, open}) {
         await go('Build a demo')
         await heading('Prepare a customer demo')
     })
-    await answer('hosts', setup({fingerprint: 'SHA256:sample'}), async () => {
-        await go('Proxmox settings')
-        await page.getByLabel('Proxmox was installed again').click()
-        await press('Save and check')
-        await see(/^Saved/)
-        assert.equal(calls.findLast(call => call.path === '/api/host-settings').trust, true)
-    })
+    // Proxmox was installed again: only the right fingerprint is taken. A new address: a person says it is the same machine.
+    await open()
+    await go('Proxmox settings')
+    await page.locator('summary', {hasText: 'Proxmox was installed again'}).click()
+    await fill('Its new fingerprint, starting with SHA256', 'SHA256:' + 'A'.repeat(43))
+    await press('Save and check')
+    await see(/^That is not the fingerprint/)
+    await idle()
+    assert.equal(await page.evaluate(() => document.activeElement.name), 'fingerprint')
+    await fill('Its new fingerprint, starting with SHA256', '')
+    await fill('Proxmox address', 'other-lab')
+    await press('Save and check')
+    await heading('Is this your Proxmox?')
+    await see('other-lab answers with this fingerprint:')
+    await press('Cancel')
+    await go('Hosts')
+    await see(/^Proxmox is not set up yet/)
+    await go('Set up Proxmox')
+    await press('Save and check')
+    await heading('Is this your Proxmox?', {timeout: 60000})
+    await press('Yes, it is the same')
+    await see(/^Saved\. Proxmox answers/, {timeout: 60000})
     await answer('host-settings', body => ({...body, problem: 'Cannot reach Proxmox. Check its address and your VPN.'}), async () => {
         await go('Proxmox settings')
         await press('Save and check')
@@ -294,6 +309,7 @@ async function hostFaults({page, calls, see, check, press, go, heading, open}) {
         {vmid: '260', name: 'sample-other', on: true, state: '', ip: '', services: [], built: false}]}), async () => {
         await see('Not on Proxmox')
         await see('The Portal does not see it')
+        await see('Built outside Proxblox')
         assert.equal(await page.getByRole('button', {name: /^(Remove|Turn on)/}).count(), 0, 'nothing to press on a machine Proxblox did not build')
         await check()
     })

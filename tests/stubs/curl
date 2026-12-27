@@ -49,6 +49,12 @@ case "$url" in
     else
       body='{}'                      # nothing matched — exactly what CSP sends
     fi ;;
+  *"/detail_services"*)
+    if [ "${STUB_HOST_REGISTERED:-0}" = 1 ]; then
+      body='{"results":[{"id":"s1","name":"tester-250-dns","service_type":"dns","composite_state":"started","hosts":[{"id":"'$HOSTID'"}]}]}'
+    else
+      body='{}'
+    fi ;;
   *"/services"*)
     if [ "${STUB_HOST_REGISTERED:-0}" = 1 ]; then
       body='{"results":[{"name":"tester-250-dns","service_type":"dns","configs":[{"host_id":"infra/host/'$HOSTID'"}]},{"name":"tester-250-dhcp","service_type":"dhcp","configs":[{"host_id":"infra/host/'$HOSTID'"}]}]}'

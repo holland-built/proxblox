@@ -385,7 +385,8 @@ host is called `ZTP_<token-name>_<digits>`.
 
 Both files are gitignored. That stops accidents, but it does not stop
 `git add -f`, screenshots or shell history. The join token is also written into
-a seed ISO that stays on the Proxmox host.
+a seed ISO that stays on the Proxmox host. Only root there can read it, and the
+token is taken off it once the host has joined.
 
 </details>
 
@@ -455,8 +456,9 @@ Each run leaves a note in `~/.config/niosx/pending/<vmid>.json`. Later:
         ready. Finish with: ./niosx check 207 --finish
 ```
 
-Without `--finish`, `check` only reads. A node leaves the list once its
-services run. If its VM is gone, `check` says so and stops retrying it.
+Without `--finish`, `check` only reads. A node leaves the list once the Portal
+shows it online with its services started, so after `--finish` run `check` once
+more. If its VM is gone, `check` says so and stops retrying it.
 
 Finish nodes one at a time. `--finish` runs Terraform against a local state
 file, and two applies at once will fight. Building several with `--no-wait` at
@@ -493,6 +495,20 @@ in a terminal. There is no `--yes`.
 </details>
 
 <details>
+<summary><b>Which machine is which: the build ID</b></summary>
+
+Each deploy writes a random build ID into the VM's notes (`Proxblox build
+<id>`) and keeps it in `~/.config/niosx/builds/<vmid>.json`, with the VM's MAC
+address and the Proxmox it is on. Resume, check and teardown compare all three
+before every step that changes the VM. If another machine has taken the number
+or the name, they stop. Keep that line in the notes.
+
+VMs from before this have no ID. The commands still go by the seed and the
+name for those. The Hub app only shows them.
+
+</details>
+
+<details>
 <summary><b>Teardown</b></summary>
 
 ```bash
@@ -507,7 +523,11 @@ checks touches only that host), the Portal host record, the Proxmox VM and
 disk, and the seed ISO that holds your join token. The VMID is retired.
 
 There is no `--all` and no `--yes`. For scripts, `--confirm "<host name>"`
-needs the exact name.
+needs the exact name. Add `--plan <code>` with the code from `--dry-run` to
+stop if anything changed since then.
+
+A host with a build ID is left alone if
+the Portal shows services on it that this tool did not start, or does not answer.
 
 > [!WARNING]
 > Do not run `tofu destroy` to remove one host. It destroys the services of
@@ -642,7 +662,8 @@ To read raw serial console output from the Proxmox host:
 ### Static IP
 
 The script only does DHCP. To set a static IP by hand, add a cloud-init v2
-`network-config` to the seed before `genisoimage` runs:
+`network-config` to the seed (`niosx_seed` in `scripts/lib.sh`, a third file
+for `genisoimage`):
 
 ```yaml
 version: 2
@@ -663,6 +684,7 @@ You normally leave these alone. The tests use them so they never read your real 
 | `NIOSX_CONFIG` | `config.env` |
 | `NIOSX_SECRETS` | `terraform/secrets.auto.tfvars` |
 | `NIOSX_TOKEN_FILE` | `~/.config/niosx/jointoken` |
+| `NIOSX_BUILDS_DIR` | `~/.config/niosx/builds` |
 | `NIOSX_STATE_DIR` | `~/.config/niosx/teardown` |
 | `NIOSX_PENDING_DIR` | `~/.config/niosx/pending` (the `--no-wait` notes) |
 | `NIOSX_HOSTS_JSON` | `terraform/niosx_hosts.json`. Also sets `TF_VAR_hosts_file` so scripts and Terraform read the same file |

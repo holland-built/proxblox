@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stub: the machine at any address answers with one made-up key. Never contacts a host.
+[ "${STUB_SSH_FAIL:-0}" = 1 ] && exit 1
+for address in "$@"; do :; done
+echo "$address ssh-ed25519 ${STUB_HOST_KEY:-AAAAC3NzaC1lZDI1NTE5AAAAIG1hZGUgdXAgZm9yIHRlc3RzLi4uLi4uLi4uLi4uLi4u}"

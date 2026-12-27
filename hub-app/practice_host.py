@@ -1,9 +1,10 @@
 """Practice mode's Proxmox, and the server side of its Portal. The real scripts run; ssh, curl and tofu end up here."""
-import json, os, re, sys, time
+import hashlib, json, os, re, sys, time
 from pathlib import Path
 
 CONFIG = Path(os.environ.get("NIOSX_CONFIG", "config.env"))
-STORE = CONFIG.with_name("machines.json")
+STORE, BUILDS = CONFIG.with_name("machines.json"), CONFIG.with_name("builds")
+HERE = hashlib.md5(b"practice").hexdigest()         # which Proxmox this is
 PAUSE = float(os.environ.get("PROXBLOX_PRACTICE_PAUSE") or 1)
 SERVICES = "dfp dns dhcp cdc anycast orpheus msad authn ntp discovery dgw".split()
 APPLIED = 'bloxone_infra_service.svc["%s"]'
@@ -15,14 +16,15 @@ def owner():
 
 def machine(number, name, services, status="running", **more):
     return dict(dict(id=number, name=name, mac="02:00:5e:00:53:%02x" % (number % 256), ip="192.0.2.%d" % (number - 220),
-                     status=status, services=services, disk=True, seed=True, portal=name, started=0), **more)
+                     status=status, services=services, disk=True, seed=True, portal=name, started=0,
+                     build=hashlib.md5(name.encode()).hexdigest()), **more)
 
 
 def load():
     if STORE.exists():
         return json.loads(STORE.read_text())
     me = owner()
-    return dict(last=254, machines=[machine(251, me + "-251", ["dns"]), machine(253, me + "-253", ["dns", "dhcp"], "stopped"),
+    return dict(last=254, machines=[machine(251, me + "-251", ["dns"], build=""), machine(253, me + "-253", ["dns", "dhcp"], "stopped"),
                                     machine(254, me + "-254", ["dhcp"])])
 
 
@@ -33,13 +35,17 @@ def save(state):
 
 
 def seed():
-    """The practice hosts were built earlier, so their services are on record too."""
+    """The practice hosts were built earlier, so they are on record too. All but the first, which came from outside the app."""
     path = Path(os.environ["NIOSX_HOSTS_JSON"])
     if not STORE.exists():
         state = load()
         save(state)
         path.write_text(json.dumps({m["name"]: dict(pool_id="infra/pool/p%d" % m["id"], services=m["services"])
                                     for m in state["machines"]}, indent=2) + "\n")
+        BUILDS.mkdir(exist_ok=True)
+        for m in state["machines"]:
+            if m["build"]:
+                (BUILDS / ("%d.json" % m["id"])).write_text(json.dumps(dict(vmid=str(m["id"]), build=m["build"], name=m["name"], mac=m["mac"], host=HERE)))
 
 
 def in_portal(m):
@@ -71,13 +77,26 @@ def ssh(args):
         match = re.search(pattern + r" (\d+)", text)
         return next((m for m in machines if match and m["id"] == int(match[1])), None)
 
+    if "machine-id" in text and "qm config" not in text:
+        print(HERE)
+        return 0
+    guard = re.search(r"Proxblox build ([0-9a-f]{32})' ", text)
+    if guard:                       # the script starts with the check that this is the right machine
+        m = found("qm config")
+        if not m or m["build"] != guard[1]:
+            print("!! VM %s" % ("is not the machine this tool built. Left alone." if m else "does not exist"), file=sys.stderr)
+            return 9
+        if "echo \"OWNED" in text:
+            print("OWNED %s %s" % (m["mac"], HERE))
+            return 0
+
     if "last_vmid" in text and "printf" in text and "qemu-server" not in text:
         state["last"] += 1
         save(state)
         print(state["last"])
     elif "qemu-server" in text:
         for m in machines:
-            print("  %-6s %-22s %-18s %s" % (m["id"], m["name"], m["mac"], m["status"]))
+            print("  %-6s %-22s %-18s %s build:%s" % (m["id"], m["name"], m["mac"], m["status"], m["build"]))
         print("  next VMID: %d" % (state["last"] + 1))
     elif "niosx probe" in text:
         print("OK ready to build")
@@ -86,16 +105,16 @@ def ssh(args):
     elif "qm create" in text:
         time.sleep(PAUSE)
         number, name = re.search(r'qm create (\d+) --name "([^"]+)"', text).groups()
-        machines.append(machine(int(number), name, [], "stopped", disk=False, seed=False, portal=""))
+        machines.append(machine(int(number), name, [], "stopped", disk=False, seed=False, portal="", build=re.search(r"Proxblox build (\w+)", text)[1]))
         save(state)
     elif "qm importdisk" in text:
         time.sleep(2 * PAUSE)
         found("qm importdisk")["disk"] = True
         save(state)
     elif "genisoimage" in text:
-        found("qm set")["seed"] = True
+        found("qm set" if "qm set" in text else "qm config")["seed"] = True
         save(state)
-    elif "qm config" in text:
+    elif "qm config" in text and not guard:
         m = found("qm config")
         if not m:
             print("Configuration file 'nodes/pve-lab/qemu-server/x.conf' does not exist", file=sys.stderr)
@@ -106,6 +125,7 @@ def ssh(args):
         if m["seed"]:
             print("ide2: local:iso/seed-niosx-%d.iso,media=cdrom" % m["id"])
         print("net0: virtio=%s,bridge=vmbr0" % m["mac"])
+        print("description: Proxblox build " + m["build"])
     elif "qm start" in text:
         found("qm start").update(status="running", started=time.time())
         save(state)
@@ -136,6 +156,11 @@ def curl(args):
         want = re.search(r'_filter=(\w+)=="([^"]*)"', query)
         rows = [h for h in hosts() if not want or h.get(want[1]) == want[2]]
         body = dict(results=rows) if rows else {}
+    elif "/detail_services" in url:
+        want = re.search(r'pool_id=="([^"]*)"', query)[1]
+        body = dict(results=[dict(id="s-%s-%s" % (h["display_name"], s), name="%s-%s" % (h["display_name"], s), service_type=s,
+                                  composite_state="started" if h["composite_status"] == "online" else "stopped", hosts=[dict(id=h["id"])])
+                             for h in hosts() if h["pool"]["pool_id"] == want for s in h["services"]])
     elif url.endswith("/services"):
         body = dict(results=[dict(name="%s-%s" % (h["display_name"], s), service_type=s, configs=[dict(host_id="infra/host/" + h["id"])])
                              for h in hosts() for s in h["services"]])
@@ -163,13 +188,16 @@ def tofu(args):
     after = {(name, s) for name, host in wanted.items() for s in host["services"]}
     if args[:2] == ["state", "list"]:
         print("\n".join(sorted(APPLIED % "-".join(pair) for pair in running)))
+    elif args[:2] == ["state", "pull"]:
+        print(json.dumps(dict(resources=[dict(type="bloxone_infra_service", instances=[
+            dict(attributes=dict(id="infra/service/s-%s-%s" % pair, tags=dict(host=pair[0]))) for pair in sorted(running)])])))
     elif args[0] == "plan":
-        Path("td.plan").write_text(json.dumps(dict(resource_changes=[
+        Path(next(a[5:] for a in args if a.startswith("-out="))).write_text(json.dumps(dict(resource_changes=[
             dict(address=APPLIED % "-".join(pair), type="bloxone_infra_service",
                  change=dict(actions=["delete" if pair in running else "create"], before=dict(tags=dict(host=pair[0]))))
             for pair in sorted(running ^ after)])))
     elif args[0] == "show":
-        print(Path("td.plan").read_text())
+        print(Path(args[-1]).read_text())
     elif args[0] == "apply":
         time.sleep(PAUSE)
         for m in state["machines"]:
@@ -178,5 +206,11 @@ def tofu(args):
     return 0
 
 
+# ---- ssh-keyscan: which machine answers ----
+def keyscan(args):
+    print(args[-1] + " ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHByYWN0aWNlIG1vZGUuLi4uLi4uLi4uLi4uLi4uLi4u")
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(dict(ssh=ssh, curl=curl, tofu=tofu)[sys.argv[1]](sys.argv[2:]))
+    sys.exit(dict(ssh=ssh, curl=curl, tofu=tofu, keyscan=keyscan)[sys.argv[1]](sys.argv[2:]))

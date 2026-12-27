@@ -19,8 +19,8 @@ KEY=$(sed -nE 's/^[[:space:]]*infoblox_api_key[[:space:]]*=[[:space:]]*"(.*)"[[:
         "$SEC" 2>/dev/null | tail -1 | tr -d '\r' || true)
 
 echo "== Proxmox ($PVE) =="
-if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$PVE" "$PVE_SUDO bash -s" -- "$OWNER" <<'EOS' 2>/dev/null
-owner=$1
+if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$PVE" "$PVE_SUDO bash -s" -- "$OWNER" "${NIOSX_LIST_BUILDS:-}" <<'EOS' 2>/dev/null
+owner=$1 builds=$2
 for c in /etc/pve/qemu-server/*.conf; do
   [ -e "$c" ] || continue
   id=$(basename "$c" .conf)
@@ -32,6 +32,7 @@ for c in /etc/pve/qemu-server/*.conf; do
   [ "$seed" = yes ] || [ "$mine" = yes ] || continue
   note=""
   [ "$seed" = no ] && note="   <- no join seed: ./niosx deploy --resume $id"
+  [ -z "$builds" ] || note="$note build:$(sed -nE "s/^#.*Proxblox build ([0-9a-f]{32}).*/\1/p" "$c" | head -n 1)"
   printf "  %-6s %-22s %-18s %s%s\n" "$id" "$n" "$m" "$(qm status $id 2>/dev/null | awk "{print \$2}")" "$note"
 done
 echo "  next VMID: $(( $(cat /etc/niosx/last_vmid 2>/dev/null || echo 200) + 1 ))"

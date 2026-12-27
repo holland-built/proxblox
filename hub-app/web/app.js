@@ -268,7 +268,7 @@ const SIZE = [['cores', 'Processors', 3, 64], ['memory', 'Memory in GB', 4, 256]
 const took = seconds => seconds < 60 ? Math.max(1, Math.round(seconds)) + ' s' : Math.round(seconds / 60) + ' min'
 const and = words => words.length > 1 ? words.slice(0, -1).join(', ') + ' and ' + words.at(-1) : words[0] || ''
 const underway = job => ['queued', 'running'].includes(job.state)
-let info, listed, timer
+let info, listed, timer, sent = {}
 
 const names = services => services.map(id => info.services.find(([key]) => key === id)?.[1] || id)
 
@@ -384,7 +384,11 @@ function hostForm() {
         work(async () => {
             const body = values()
             if (body.name === form.elements.name.dataset.next) body.name = '' // The next number is picked when the build starts.
-            await json('host-build', body)
+            // Pressed again because the answer got lost: the same build, not a second one.
+            const same = JSON.stringify(body)
+            if (sent.body !== same) sent = {body: same, id: Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')}
+            await json('host-build', {...body, request: sent.id})
+            sent = {}
             kept.delete('host')
             await hosts()
             focusAfter = find('.building h2')
@@ -418,7 +422,8 @@ function jobBlock(job) {
             element('li', [element('span', text), element('span', '', 'num')], job.times[n]?.[1] && n !== at ? 'past' : n === at ? failed ? 'stopped' : 'now' : '')), 'steps'))
     }
     if (failed) block.append(group('actions', jobAct('Try again', 'host-again', job, ''),
-        ...(job.kind === 'build' && job.vmid ? [button('Remove', () => remove(job), 'quiet', name)] : [jobAct('Close', 'host-dismiss', job, 'quiet')])))
+        ...(job.kind !== 'start' && job.vmid ? [button('Remove', () => remove(job), 'quiet', name)] : []),
+        ...(job.kind === 'build' && job.vmid ? [] : [jobAct('Close', 'host-dismiss', job, 'quiet')])))
     else if (waits && !job.times.length) block.append(jobAct('Cancel', 'host-dismiss', job, 'quiet'))
     return block
 }
@@ -449,7 +454,7 @@ function hostRow(row) {
     const demo = demosMade().find(item => item.server === row.name)
     const services = and(names(row.services)).replace(' and ', ', ')
     const online = row.on && row.state === 'online'
-    const status = job && underway(job) ? {start: 'Turning on', remove: 'Being removed'}[job.kind] || 'Busy' : !row.vmid ? 'Not on Proxmox' : row.on ? 'On' : 'Off'
+    const status = job && underway(job) ? {start: 'Turning on', remove: 'Being removed'}[job.kind] || 'Busy' : !row.vmid || row.gone ? 'Not on Proxmox' : row.on ? 'On' : 'Off'
     const offline = row.on && row.vmid && !online && !listed.problem ? [element('span', 'The Portal does not see it', 'soft')] : []
     const acts = []
     if (online && !state.practice) {
@@ -459,12 +464,13 @@ function hostRow(row) {
         acts.push(portal)
     }
     if (row.vmid && row.built && !(job && underway(job))) {
-        if (!row.on) acts.push(button('Turn on', async () => {
+        if (!row.on && !row.gone) acts.push(button('Turn on', async () => {
             await json('host-start', {vmid: row.vmid})
             await hosts()
         }, 'quiet', row.name))
         acts.push(button('Remove', () => remove(row), 'quiet', row.name))
     }
+    if (row.vmid && !row.built) acts.push(element('span', 'Built outside Proxblox', 'soft'))
     const build = online && row.services.includes('dns') && /-\d+$/.test(row.name) ? button('Build a demo', () => {
         serverPicked = true
         kept.set('new', {...kept.get('new'), server: row.name})
@@ -484,7 +490,8 @@ async function remove(row) {
     main.append(element('p', 'This cannot be undone. These go:', 'big'), items([
         ...(plan.machine ? ['The machine ' + plan.name + ' on Proxmox, with its disk' + (plan.on ? '. It is on now' : '')] : []),
         ...(plan.portal ? ['The host ' + plan.portal + ' in the Portal'] : []),
-        ...(plan.services.length ? ['Its services: ' + and(plan.services)] : [])]))
+        ...(plan.services.length ? ['Its services: ' + and(plan.services)] : []),
+        ...(plan.machine || plan.portal ? [] : ['What is left of it on Proxmox: its small start disk'])]))
     if (plan.dhcp) main.append(element('p', 'It runs DHCP. Devices that get their address from it will lose it.', 'bad'))
     if (demo) main.append(element('p', 'Your demo ' + demo.what + ' asks this host for its live answer. The demo stays, without that answer.', 'note'))
     main.append(group('actions', button('Remove host', async () => {
@@ -503,19 +510,33 @@ async function proxmox() {
         {name: 'user', label: 'Login', value: setup.user || 'root', hint: 'It must be root, or be able to use sudo without a password.'},
         {name: 'pool', label: 'Storage for disks', value: setup.pool || 'local-zfs', hint: 'As it is called in Proxmox, such as local-zfs or local-lvm.'},
         {name: 'bridge', label: 'Network bridge', value: setup.bridge || 'vmbr0', hint: 'New hosts get their address there, so its network needs DHCP.'}], 'Save and check', async values => {
-        const {problem} = await json('host-settings', {...values, trust: values.trust === 'on'})
+        const {problem, confirm} = await json('host-settings', values)
         kept.delete('proxmox')
         listed = null
+        if (again) return
+        if (confirm) return sameProxmox(values, confirm)
         if (problem) throw Error('Saved, but hosts cannot be built yet. ' + problem)
         await go('hosts', element('p', 'Saved. ' + (setup.missing.length ? '' : 'Proxmox answers and is ready.'), 'ok'))
     })
-    if (setup.fingerprint) {
-        const box = element('input')
-        Object.assign(box, {type: 'checkbox', name: 'trust'})
-        const label = element('label', [box, 'Proxmox was installed again'], 'check')
-        form.lastChild.before(label, element('p', 'Tick this only if you did that. Proxblox then accepts its new identity once.', 'soft hint'))
-    }
+    if (setup.fingerprint) form.lastChild.before(element('details', [element('summary', 'Proxmox was installed again', 'quiet'),
+        ...control({name: 'fingerprint', label: 'Its new fingerprint, starting with SHA256', optional: true}), howToSee()]))
     main.append(form, element('p', ['Hosts are named after you: ', element('b', state.owner + '-'), '. ', link('Change your initials', 'name')], 'soft'))
+}
+
+const howToSee = () => element('p', ['To see it on Proxmox, open Proxmox in your browser, choose the server, then Shell, and type ',
+    element('code', 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub')], 'soft')
+
+// The first time, a person says that the machine that answers is really their Proxmox.
+function sameProxmox(values, fingerprint) {
+    history.pushState(null, '', location.hash)
+    screen('Is this your Proxmox?')
+    main.append(element('p', values.proxmox + ' answers with this fingerprint:', 'big'), element('p', [element('code', fingerprint)]),
+        howToSee(), element('p', 'If Proxmox shows another one, something else answers at that address. Do not go on.', 'note'),
+        group('actions', button('Yes, it is the same', async () => {
+            const {problem, missing} = await json('host-settings', {...values, fingerprint})
+            if (problem) throw Error('Saved, but hosts cannot be built yet. ' + problem)
+            await go('hosts', element('p', 'Saved. ' + (missing.length ? '' : 'Proxmox answers and is ready.'), 'ok'))
+        }, 'primary'), button('Cancel', () => history.back())))
 }
 
 async function demos() {
