@@ -4,7 +4,7 @@
 make(folder) puts ssh, qm, curl, tofu and the rest in folder/bin. Everything they know is in files under
 folder, so a test can change the world between two steps: folder/before/<program>-<command> is run first.
 """
-import json, os, re, subprocess, sys, time
+import fcntl, json, os, re, subprocess, sys, time
 from pathlib import Path
 
 NAMES = "ssh ssh-keyscan curl tofu qm genisoimage flock zfs sudo pvesm rsync".split()
@@ -32,6 +32,8 @@ class World:
         self.folder, self.path = Path(folder), Path(folder) / "world.json"
 
     def __enter__(self):
+        self.lock = open(self.folder / "world.lock", "w")       # two programs at once must not lose each other's changes
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
         self.now = json.loads(self.path.read_text())
         return self.now
 
@@ -43,6 +45,7 @@ class World:
             note = "#%s\n" % vm["description"] if vm.get("description") else ""
             (self.folder / "pve/qemu-server" / (vmid + ".conf")).write_text(
                 note + "".join("%s: %s\n" % (k, v) for k, v in vm.items() if k not in ("description", "status")))
+        self.lock.close()
 
 
 def log(folder, text):
