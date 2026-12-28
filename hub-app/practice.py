@@ -50,11 +50,14 @@ def inventory(kind):
             if kind == "detail_hosts":
                 yield host
             elif "dns" in host["services"]:
-                yield dict(id="dns/host/" + host["id"], address=host["ip_address"])
+                yield dict(id="dns/host/" + host["id"], name=host["display_name"], address=host["ip_address"])
     if kind == "dhcp/host":
         for host in practice_host.hosts():
             if "dhcp" in host["services"]:
-                yield dict(id="dhcp/host/" + host["id"], name=host["display_name"], type="bloxone_ddi", ip_space=OFFICES)
+                oid = "dhcp/host/" + host["legacy_id"]
+                space = next((o["space"] for o in objects.values() if o.get("dhcp_host") == oid),
+                             OFFICES if host["id"] in ("3", "4") else "")
+                yield dict(id=oid, name=host["display_name"], type="bloxone_ddi", ip_space=space)
     for oid, obj in sorted(objects.items()):
         if oid.rpartition("/")[0] == kind:
             yield dict(obj, id=oid)

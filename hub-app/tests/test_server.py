@@ -581,6 +581,74 @@ class PracticeHosts(unittest.TestCase):
             self.assertIn("did not build", self.request(path, dict(vmid="251"), 400)["error"])
         self.assertIn("alex-251", self.names())
 
+    office = dict(name="Dallas", shown="alex-255", network="198.51.100.0/24", zone="dallas.example.com", request="ab" * 12)
+
+    def test_office_restart(self):
+        ready = threading.Event()
+        real = self.http.hosts.do_office
+
+        def wait(job):
+            self.http.busy.acquire()
+            ready.set()
+            real(job)
+
+        with patch.object(self.http.hosts, "do_office", wait):
+            first = self.request("host-office", self.office)
+            self.assertEqual(first, self.request("host-office", self.office))
+            self.assertTrue(ready.wait(30))
+            self.assertTrue(self.request("/api/hosts")["jobs"][-1]["host_ready"])
+        self.http.shutdown()
+        self.http.server_close()
+        self.http = server.serve(("127.0.0.1", 0), self.root, self.key)
+        threading.Thread(target=self.http.serve_forever, args=(.02,), daemon=True).start()
+        self.addCleanup(self.http.server_close)
+        self.addCleanup(self.http.shutdown)
+        done = self.wait("done", "failed")
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(len(done["times"]), 6)
+        self.assertEqual(self.request("/api/host-list")["next"], "256")
+        self.assertEqual(self.request("office-options", {})["network"], "203.0.113.0/24")
+        with patch.object(self.http.hosts, "script", side_effect=AssertionError("second apply")):
+            self.http.hosts.do_build(done)
+        runs = list(self.http.hosts.office_runs())
+        self.assertEqual(len(runs), 1)
+        # A stop after the first write must never result in a second apply, even on Try again.
+        partial = dict(runs[0], status="building", made=runs[0]["made"][:1])
+        path = self.root / "practice" / "runs" / (partial["run"] + ".json")
+        path.write_text(json.dumps(partial))
+        with patch.object(self.http.hosts, "script", side_effect=AssertionError("second apply")):
+            with self.assertRaisesRegex(server.hosts.Failed, "IP space.*Undo"):
+                self.http.hosts.do_build(done)
+        path.write_text(json.dumps(runs[0]))
+        Practice.undo(self, dict(job="office", run=runs[0]["run"]))
+
+    def test_office_try_again(self):
+        self.request("host-office", dict(self.office, zone="example.com"))
+        failed = self.wait("failed", "done")
+        self.assertIn("taken", failed["text"])
+        self.assertFalse(failed["vmid"])
+        real = self.http.hosts.office_command
+
+        def fail(job, action, *extra):
+            if not extra:
+                raise server.hosts.Failed("Try again in a minute.")
+            return real(job, action, *extra)
+
+        with patch.object(self.http.hosts, "office_command", fail):
+            job = self.request("host-office", dict(self.office, request="cd" * 12))
+            failed = self.wait("failed", "done")
+            self.assertIn("host is ready", failed["text"], failed)
+        self.request("host-again", job)
+        done = self.wait("done", "failed")
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(self.request("/api/host-list")["next"], "256")
+        self.request("host-office", dict(self.office, request="ef" * 12, server=done["name"], name="East",
+                                         network="203.0.113.0/24", zone="east.example.com"))
+        second = self.wait("done", "failed")
+        self.assertEqual(second["state"], "done", second)
+        self.assertEqual(len(second["times"]), 1)
+        self.assertEqual(sorted(len(r["made"]) for r in self.http.hosts.office_runs()), [6, 7])
+
     def test_restart_in_the_middle(self):
         """The app stops while a host is being built. The next start finishes that same machine."""
         for stop_at in (1, 3):

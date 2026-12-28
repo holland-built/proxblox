@@ -95,6 +95,7 @@ NIOS-X on Proxmox.
   ./niosx one status
         Add a single row without a file. Same checks as bulk.
 
+  ./niosx office plan|apply --name N --server HOST --network CIDR --zone Z
   ./niosx network plan|apply --space S --address CIDR --name N [--kind subnet|block] [--range START-END]
   ./niosx lists plan|apply --name N --action block|allow --domains D
         Plan first, then apply with --check. Same clear and status as one.
@@ -124,7 +125,7 @@ case "$cmd" in
   check|status)    exec "$HERE/scripts/check-niosx.sh" "$@" ;;
   ready|show)      exec "$HERE/scripts/$cmd-niosx.sh" "$@" ;;
   demo)            exec python3 "$HERE/scripts/demo-niosx.py" "$@" ;;
-  zone|bulk|one|move|network|lists|retag|compare|runs|end)   exec python3 "$HERE/scripts/change-niosx.py" "$cmd" "$@" ;;
+  zone|bulk|one|move|office|network|lists|retag|compare|runs|end)   exec python3 "$HERE/scripts/change-niosx.py" "$cmd" "$@" ;;
   list)            exec "$HERE/scripts/list-niosx.sh" "$@" ;;
   test)            exec "$HERE/tests/run-all.sh" "$@" ;;
   ""|help|-h|--help)    usage; exit 0 ;;

@@ -31,7 +31,7 @@ SECRET = re.compile(r"\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re
 FIELDS = dict.fromkeys("step state text id run name region server ip job when what call space zone block".split(), str)
 FIELDS.update(kind=str, pair=str, target=bool, done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
 MAX_CSV = 512 * 1024
-HOST_JOBS = {"host-settings": "save_settings", "host-build": "build", "host-start": "turn_on", "host-remove": "remove",
+HOST_JOBS = {"host-office": "office", "office-options": "office_options", "host-settings": "save_settings", "host-build": "build", "host-start": "turn_on", "host-remove": "remove",
              "host-again": "again", "host-dismiss": "dismiss"}
 
 
@@ -124,7 +124,8 @@ def command(action, body, files):
             args.append("--template=" + template)
         return args + ["--json"], False, False
     job = body.get("job", "demo")
-    if not isinstance(job, str) or job not in VERB and (job, action) != ("end", "clear"):
+    office = job == "office" and action in ("clear", "runs", "history")
+    if not isinstance(job, str) or job not in VERB and not office and (job, action) != ("end", "clear"):
         raise ValueError("Choose a job from the menu.")
     cli = "zone" if job == "retire" else job
     ticket = field(body, "ticket", r"[A-Za-z0-9_-]{1,64}", True)

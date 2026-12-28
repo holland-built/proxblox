@@ -10,7 +10,7 @@ niosx_change tag only it carries, so clear can find and remove it, newest first.
 import argparse, csv, hashlib, io, ipaddress, itertools, json, os, re, secrets, stat, subprocess, sys, time
 
 import portal as shared
-import site_end, site_lists, site_move, site_network, site_retag, site_retire
+import site_end, site_lists, site_move, site_network, site_office, site_retag, site_retire
 from portal import DDI, ENV, FINAL, HERE, JSON_OUT, RUNS, Parser, Stop, account, matching, portal, rows, save, say, words
 
 API = sys.modules[__name__]
@@ -24,9 +24,9 @@ WORDS = {"ipam/subnet": "Subnets", "ipam/range": "DHCP ranges",
 DEMO = ""        # the open demo a job belongs to, so that ending the call can undo it
 CHANGES = ENV("NIOSX_CHANGES_DIR") or os.path.join(HERE, "changes")
 NAME = r"(?=.{1,253}$)[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?"
-NOUN = {"move": "DHCP move", "retag": "tag change", "retire": "zone retirement", "network": "network", "lists": "list change",
+NOUN = {"office": "branch office", "move": "DHCP move", "retag": "tag change", "retire": "zone retirement", "network": "network", "lists": "list change",
         "zone": "zone copy", "bulk": "bulk run", "one": "single addition"}
-EMPTY = {"move": "No DHCP moves to clear.", "retag": "No tag changes to clear.", "network": "No networks to clear.", "lists": "No list changes to clear.",
+EMPTY = {"office": "No branch offices to clear.", "move": "No DHCP moves to clear.", "retag": "No tag changes to clear.", "network": "No networks to clear.", "lists": "No list changes to clear.",
          "zone": "No zone copies to clear.", "bulk": "No bulk runs to clear.", "one": "No single additions to clear."}
 
 
@@ -681,7 +681,7 @@ def parse():
                 parser.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
                 parser.add_argument("--ticket", type=ticket, help="ticket number, saved as the change_ref tag")
     additions = {}
-    for name, module in (("network", site_network), ("lists", site_lists), ("retag", site_retag), ("move", site_move)):
+    for name, module in (("office", site_office), ("network", site_network), ("lists", site_lists), ("retag", site_retag), ("move", site_move)):
         actions = jobs.add_parser(name).add_subparsers(dest="cmd", required=True)
         additions[name] = actions
         module.arguments(actions.add_parser("plan"))
@@ -689,6 +689,7 @@ def parse():
         module.arguments(apply)
         apply.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
         apply.add_argument("--ticket", type=ticket)
+    additions["office"].choices["plan"].add_argument("--before-host", action="store_true", help=argparse.SUPPRESS)
     additions["move"].add_parser("names", help="the DHCP servers and HA pairs you can name in --from and --to")
     diff = jobs.add_parser("compare", help="compare a site with its template without changing it")
     diff.set_defaults(cmd="compare")
@@ -734,7 +735,7 @@ def command(c):
         return site_network.compare(API, c)
     if c.cmd in ("retire-plan", "retire"):
         return site_retire.retire(API, c)
-    if c.job in ("lists", "retag", "move"):
+    if c.job in ("office", "lists", "retag", "move"):
         module = sys.modules["site_" + c.job]
         if c.cmd == "names":
             return module.names(API, c)

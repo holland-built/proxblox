@@ -60,7 +60,7 @@ def hosts():
     for m in load()["machines"]:
         name = in_portal(m)
         if name:
-            yield dict(id=str(m["id"] - 250), display_name=name, ip_address=m["ip"], mac_address=m["mac"],
+            yield dict(id=str(m["id"] - 250), legacy_id=str(m["id"] - 250), display_name=name, ip_address=m["ip"], mac_address=m["mac"],
                        composite_status="online" if m["status"] == "running" else "offline",
                        pool=dict(pool_id="p%d" % m["id"]), services=m["services"])
 

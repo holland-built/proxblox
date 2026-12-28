@@ -1,5 +1,7 @@
 """Build, start and remove hosts. The scripts do the work, one job at a time. This keeps what happened, so the page can close."""
+import ipaddress
 import base64, hashlib, json, os, re, secrets, shutil, signal, subprocess, tempfile, threading, time, uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent
@@ -366,7 +368,7 @@ class Hosts:
         if not setup["ready"]:
             raise Refused(" ".join(setup["missing"]) or "Fill in Proxmox settings first.")
 
-    def build(self, body, field):
+    def build(self, body, field, **extra):
         request = field(body, "request", r"[0-9a-f]{16,64}", True)
         twice = next((job for job in self.jobs if request and job.get("request") == request), None)
         if twice:                   # the same press, sent again because the answer got lost
@@ -393,7 +395,122 @@ class Hosts:
         self.need_setup()
         shown = "" if name else field(body, "shown", r"[A-Za-z0-9-]{1,63}", True)
         self.check_free(name or shown)
-        return self.add(kind="build", request=request, name=name, shown=shown, services=sorted(set(services), key=list(offered).index), **size)
+        return self.add(kind="build", request=request, name=name, shown=shown, services=sorted(set(services), key=list(offered).index), **size, **extra)
+
+    def office_runs(self):
+        try:
+            folder = self.root / "runs"
+            for path in folder.iterdir() if folder.exists() else ():
+                if path.name.startswith("office-") and path.suffix == ".json":
+                    run = json.loads(path.read_text())
+                    if run["job"] != "office" or not isinstance(run["made"], list) or not run["status"]:
+                        raise ValueError
+                    if run["run"] != path.stem or not isinstance(run["server"], str) or not all(isinstance(obj, dict) for obj in run["made"]):
+                        raise ValueError
+                    if run["status"] == "built" and (len(run["made"]) not in (6, 7) or
+                                                     not all(o.get("id") and o.get("verified") for o in run["made"])):
+                        raise ValueError
+                    ipaddress.IPv4Network(run["block"])
+                    yield run
+        except (OSError, ValueError, TypeError, KeyError):
+            raise Refused("Could not read the saved offices. Check Undo before trying again.")
+
+    def office_options(self, body, field):
+        mine = re.compile(re.escape(self.hub.owner()) + "-[A-Za-z0-9]+")
+        used = [ipaddress.IPv4Network(r["block"]) for r in self.office_runs()
+                if r["status"] != "cleared" and mine.fullmatch(r["server"])]
+        choices = (map(ipaddress.IPv4Network, ("198.51.100.0/24", "203.0.113.0/24")) if self.hub.practice else
+                   ipaddress.IPv4Network("10.64.0.0/12").subnets(new_prefix=24))
+        network = next((str(net) for net in choices if not any(net.overlaps(other) for other in used)), "")
+        template = json.loads((ROOT / "scripts/demo-template.json").read_text())
+        return dict(network=network, parent=template["dns_parent"])
+
+    def office(self, body, field):
+        request = field(body, "request", r"[0-9a-f]{16,64}")
+        for job in self.jobs:
+            if job.get("request") == request:
+                return dict(id=job["id"])
+        server = field(body, "server", r"[A-Za-z0-9-]{1,63}", True)
+        if not isinstance(body.get("name"), str) or not re.fullmatch(r"[A-Za-z0-9 .-]{2,40}", body["name"]):
+            raise Refused("Use 2 to 40 letters, digits, spaces, dots or hyphens.", "name")
+        office = dict(name=body["name"],
+                      network=field(body, "network", r"[0-9./]{1,19}"),
+                      zone=field(body, "zone", r"[A-Za-z0-9.-]{1,254}"))
+        if any(j.get("office", {}).get("zone", "").lower() == office["zone"].lower() for j in self.active()):
+            raise Refused("That office is being built already. Check Hosts.", "zone")
+        if not server:
+            return self.build(dict(request=request, shown=body.get("shown", ""), services=["dns", "dhcp"]), field, office=office)
+        now = self.list()
+        rows = [h for h in now["hosts"] if h["name"] == server]
+        if (now["problem"] or len(rows) != 1 or not rows[0]["on"] or rows[0]["state"] != "online"
+                or not {"dns", "dhcp"}.issubset(rows[0]["services"])):
+            raise Refused(now["problem"] or "Pick a host that is on and runs DNS and DHCP.", "server")
+        return self.add(kind="office", office=office, name=server, request=request, host_ready=True, services=[])
+
+    @contextmanager
+    def office_lock(self):
+        while not self.closed:
+            if self.hub.busy.acquire(timeout=.5):
+                try:
+                    yield
+                finally:
+                    self.hub.busy.release()
+                return
+        raise Failed("")
+
+    def office_command(self, job, action, *extra):
+        args = ["office", action, "--json", "--server=" + (job["name"] or job.get("shown", ""))]
+        args += ["--" + k + "=" + v for k, v in job["office"].items()]
+        while not self.closed:
+            code, output = self.script(job, [*args, *extra], NIOSX_OFFICE_JOB=job["id"],
+                                       NIOSX_KEY_HASH=hashlib.sha256(self.hub.credential().encode()).hexdigest())
+            try:
+                rows = [json.loads(line) for line in output.splitlines()]
+                if not all(isinstance(row, dict) for row in rows):
+                    raise ValueError
+            except ValueError:
+                raise Failed("Could not read the answer. Check Undo before trying again.")
+            if not code and rows and rows[-1].get("done") and rows[-1].get("ok"):
+                return rows[-1]
+            why = next((r["text"] for r in rows if r.get("state") == "fail"), "Check Undo and try again.")
+            if why.startswith("Another build, copy or clear is running."):
+                time.sleep(.5)
+                if action == "apply":
+                    extra = ("--check=" + self.office_command(job, "plan")["check"],)
+                continue
+            if "unexpected error" in why or "./niosx" in why or "--" in why:
+                why = "Check the office in Undo before trying again."
+            raise Failed(why)
+        raise Failed("")
+
+    def office_records(self, job):
+        return [r for r in self.office_runs() if r.get("office_job") == job["id"]]
+
+    def do_office(self, job):
+        self.step(job, 5 if job["kind"] == "build" else 0)
+        try:
+            with self.office_lock():
+                saved = self.office_records(job)
+                if saved:
+                    if len(saved) == 1 and saved[0]["status"] == "built":
+                        return
+                    raise Failed("This office was started earlier.")
+                plan = self.office_command(job, "plan")
+                result = self.office_command(job, "apply", "--check=" + plan["check"])
+                saved = self.office_records(job)
+                if len(saved) != 1 or saved[0]["run"] != result.get("run") or saved[0]["status"] != "built":
+                    raise Failed("Could not confirm the office. Check Undo before trying again.")
+        except (Failed, Refused, ValueError, KeyError) as error:
+            why = str(error) if isinstance(error, (Failed, Refused)) else "The Portal did not answer clearly."
+            try:
+                saved = self.office_records(job)
+                if saved:
+                    made = [o["text"] for o in saved[0]["made"] if o.get("verified")]
+                    why += (" On record: " + ", ".join(made) + "." if made else "") + " Check Undo before building again."
+                    self.put(job, recorded=True)
+            except Refused as problem:
+                why = str(problem)
+            raise Failed("The host is ready. " + why)
 
     def check_free(self, name, again=None):
         """One host per name, also when a second tab or a page that was loaded again asks. shown: the name the page
@@ -464,7 +581,7 @@ class Hosts:
 
     def again(self, body, field):
         job = self.job(body)
-        if job["kind"] == "build" and job["state"] == "failed":
+        if job["kind"] == "build" and job["state"] == "failed" and not job.get("host_ready"):
             self.check_free(job["name"], job)
         with self.lock:
             job = self.job(body)
@@ -499,7 +616,7 @@ class Hosts:
                 self.wake.clear()
                 continue
             try:
-                {"build": self.do_build, "start": self.do_start, "remove": self.do_remove}[job["kind"]](job)
+                {"office": self.do_office, "build": self.do_build, "start": self.do_start, "remove": self.do_remove}[job["kind"]](job)
                 if not self.closed:
                     self.step(job, None)
                     self.put(job, state="done", ended=time.time())
@@ -539,6 +656,11 @@ class Hosts:
         return code, output
 
     def do_build(self, job):
+        if job.get("host_ready"):
+            return self.do_office(job)
+        if job.get("office") and not job["vmid"]:
+            with self.office_lock():
+                self.office_command(job, "plan", "--before-host")
         record = self.pending / ("%s.json" % job["vmid"])
         if not (job["vmid"] and record.is_file()):
             self.deploy(job)
@@ -549,6 +671,11 @@ class Hosts:
             code, output = self.script(job, ["check", job["vmid"], "--finish"], each=lambda line: self.follow(job, line), NIOSX_KEEP_PENDING="1")
             if "READY %s\n" % job["vmid"] in output:
                 self.step(job, None)
+                if job.get("office"):
+                    self.put(job, host_ready=True)
+                    if job.get("host_ready"):
+                        record.unlink(missing_ok=True)
+                    return self.do_office(job)
                 self.put(job, state="done", ended=time.time())
                 if job["state"] != "done":
                     raise Failed("")        # stopping: not saved, so the record stays and the next start looks again
