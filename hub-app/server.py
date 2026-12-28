@@ -32,6 +32,7 @@ FIELDS = dict.fromkeys("step state text id run name region server ip job when wh
 FIELDS.update(kind=str, pair=str, target=bool, done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
 MAX_CSV = 512 * 1024
 HOST_JOBS = {"host-settings": "save_settings", "host-build": "build", "host-start": "turn_on", "host-remove": "remove",
+             "host-old": "old", "host-keep": "keep", "host-clear": "clear_old",
              "host-again": "again", "host-dismiss": "dismiss"}
 
 

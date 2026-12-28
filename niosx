@@ -108,6 +108,9 @@ NIOS-X on Proxmox.
   ./niosx list
         Show your VMs and how they line up with the Portal.
 
+  ./niosx old --json
+        Show when your hosts disconnected and what uses them. Changes nothing.
+
   ./niosx test
         Run the test suite (stubbed — touches no host and no tenant).
 
@@ -125,6 +128,7 @@ case "$cmd" in
   ready|show)      exec "$HERE/scripts/$cmd-niosx.sh" "$@" ;;
   demo)            exec python3 "$HERE/scripts/demo-niosx.py" "$@" ;;
   zone|bulk|one|move|network|lists|retag|compare|runs|end)   exec python3 "$HERE/scripts/change-niosx.py" "$cmd" "$@" ;;
+  old)             exec python3 "$HERE/scripts/old-niosx.py" "$@" ;;
   list)            exec "$HERE/scripts/list-niosx.sh" "$@" ;;
   test)            exec "$HERE/tests/run-all.sh" "$@" ;;
   ""|help|-h|--help)    usage; exit 0 ;;

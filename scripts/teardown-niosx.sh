@@ -288,6 +288,11 @@ fi
 PLAN=$(python3 -c 'import hashlib,sys; print(hashlib.sha256("|".join(sys.argv[1:]).encode()).hexdigest()[:32])' \
          "$VMID" "$B_ID" "$B_HOST" "$MAC" "$VM_GONE" "$CSP_ID" "$CSP_POOL" "$CSP_NAME" "$SERVICE_IDS" "$STATE_RES")
 
+if [ "${NIOSX_ONLY_OFF:-}" = 1 ] && [ "$VM_STATUS" != stopped ]; then
+  echo "!! machine is no longer stopped" >&2
+  exit 3
+fi
+
 # nothing to do at all? (With a record or a journal the seed disk may still be there.)
 if [ "$VM_GONE" = "1" ] && [ "$N_MATCH" = "0" ] && [ -z "$STATE_RES" ] && [ -z "$JSON_POOL" ] &&
    [ -z "$B_ID" ] && [ ! -f "$JOURNAL" ]; then

@@ -32,6 +32,10 @@ for c in /etc/pve/qemu-server/*.conf; do
   [ "$seed" = yes ] || [ "$mine" = yes ] || continue
   note=""
   [ "$seed" = no ] && note="   <- no join seed: ./niosx deploy --resume $id"
+  if [ -n "$builds" ]; then
+    size=$(sed -nE 's/^scsi0:.*[, ]size=([0-9]+)G(,.*)?$/\1/p' "$c" | head -n 1)
+    [ -z "$size" ] || note="$note disk:$size"
+  fi
   [ -z "$builds" ] || note="$note build:$(sed -nE "s/^#.*Proxblox build ([0-9a-f]{32}).*/\1/p" "$c" | head -n 1)"
   printf "  %-6s %-22s %-18s %s%s\n" "$id" "$n" "$m" "$(qm status $id 2>/dev/null | awk "{print \$2}")" "$note"
 done

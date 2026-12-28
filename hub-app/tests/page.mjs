@@ -1,16 +1,16 @@
-// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed|host|hostkeys|hostfaults|move|movekeys]
+// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed|host|hostkeys|hostfaults|move|movekeys|old]
 // The page on its own practice server: one whole call, what goes wrong, or several demos. Without arguments, all of them, 4 at a time.
 import assert from 'node:assert/strict'
 import {execFile, spawn} from 'node:child_process'
 import {existsSync, mkdtempSync, readdirSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
-import {begin, hands, playwright, wholeCall, wholeHost, wholeMove} from './call.mjs'
+import {begin, hands, playwright, wholeCall, wholeHost, wholeOld, wholeMove} from './call.mjs'
 
 const [, self, engine, width, how] = process.argv
 if (!engine) {
     const jobs = ['webkit', 'chromium'].flatMap(engine => [1440, 1280, 390, 320].flatMap(width =>
-        ({1440: ['mouse', 'keyboard', 'faults', 'mixed', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys'], 390: ['mouse', 'keyboard', 'faults', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys'], 320: ['mouse', 'host', 'move', 'movekeys']}[width] || ['mouse']).map(how => [engine, width, how])))
+        ({1440: ['mouse', 'keyboard', 'faults', 'mixed', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'old'], 390: ['mouse', 'keyboard', 'faults', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'old'], 320: ['mouse', 'host', 'move', 'movekeys', 'old']}[width] || ['mouse']).map(how => [engine, width, how])))
     let failed = 0
     await Promise.all([1, 2, 3, 4].map(async () => {
         while (jobs.length) {
@@ -46,11 +46,12 @@ if (engine === 'webkit' && !existsSync(playwright.webkit.executablePath())) {
 const browser = await playwright[engine].launch(options)
 const page = await browser.newPage({viewport: {width: +width, height: +width > 1000 ? 900 : 844}, reducedMotion: 'reduce'})
 try {
-    const hand = hands(page, how === 'keyboard' || how.endsWith('keys'))
+    const hand = hands(page, how === 'keyboard' || how === 'old' || how.endsWith('keys'))
     await page.goto(url)
     await begin(hand)
     const open = page_ => async () => { await page.goto('about:blank'); await page.goto(url + page_); await hand.idle() }
     if (how === 'hostfaults') await hostFaults({...hand, open: open('')})
+    else if (how === 'old') await wholeOld(hand)
     else if (how.startsWith('host')) await wholeHost(hand)
     else if (how.startsWith('move')) await wholeMove(hand, data + '/practice/')
     else if (how === 'faults' || how === 'mixed') {
