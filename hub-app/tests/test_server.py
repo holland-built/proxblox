@@ -611,6 +611,14 @@ class PracticeHosts(unittest.TestCase):
         self.assertEqual([j["services"] for j in self.http.hosts.jobs], [["dns", "dhcp"], ["dns"]])
         self.assertEqual(set(self.names()), {"alex-254", "alex-251", "alex-207", "alex-208"})
 
+    def test_old_with_many_zones(self):
+        """More zones than fit on one practice page: still known, and a zone on the host counts."""
+        self.names()
+        for name in ("one", "two", "three"):
+            fields = dict(name=name, region="Europe", server="alex-251")
+            self.request("start", dict(fields, confirm=self.request("plan", fields)["confirm"]))
+        self.assertTrue(self.request("host-old", {})["hosts"])
+
     def test_old_goes_on_where_it_stopped(self):
         """Once the first thing is gone, the rest can go too. But never a host that is on, kept or in use again."""
         hosts = self.http.hosts

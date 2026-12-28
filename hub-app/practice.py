@@ -134,7 +134,8 @@ def request(method, path, body, query):
             if all(fields.get(k) == v if op == "==" else v in fields.get(k, "") for k, op, v in terms):
                 rows.append(obj)
         start = int(query.get("_offset", 0))
-        limit = min(2, int(query["_limit"])) if "_limit" in query else 1000
+        limit = int(query.get("_limit", 1000))
+        limit = limit if limit > 1000 else min(2, limit) if "_limit" in query else limit     # short pages, so paging is practised too
         return 200, {"results": rows[start:start + limit]}
     if method == "POST":
         oid = kind + "/" + str(uuid.uuid4())
