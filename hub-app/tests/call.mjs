@@ -45,8 +45,10 @@ export function hands(page, keyboard = false) {
         await locator.waitFor()
         if (!keyboard) return locator.click()
         for (let n = 0; n < 90; n++) {
-            if (await locator.evaluate(node => node === document.activeElement)) {
-                assert(await locator.evaluate(node => getComputedStyle(node).outlineStyle !== 'none'), 'No focus ring')
+            // One look: the list of hosts can be drawn again between two.
+            const ring = await locator.evaluate(node => node === document.activeElement && getComputedStyle(node).outlineStyle)
+            if (ring) {
+                assert.notEqual(ring, 'none', 'No focus ring')
                 return page.keyboard.press(key)
             }
             await page.keyboard.press(back)
@@ -513,11 +515,24 @@ export async function wholeOffice({page, see, check, go, fill, heading, press, i
     let looks = 0
     await answer('hosts', body => looks++ ? body : {...body, jobs: []})
     await go('Hosts')
-    const used = page.locator('tbody tr', {hasText: 'sample-255'}).getByRole('link', {name: 'Dallas office'})
-    await used.first().waitFor({timeout: 60000})
+    const used = page.locator('tbody tr', {hasText: 'sample-255'}).locator('.uses')
+    await used.waitFor({timeout: 60000})
     assert(looks > 1)
-    assert.equal(await used.count(), 1)
+    assert.equal(await used.innerText(), 'Dallas office')
+    // It gets ready just after Offices read its list: the list is read again.
+    looks = 0
+    let lists = 0
+    await page.route('**/api/history', async route => {
+        const real = await route.fetch()
+        await route.fulfill({response: real, body: lists++ ? await real.text() : (await real.text()).split('\n').filter(line => !line.includes('"job": "office"') && !line.includes('"job":"office"')).join('\n')})
+    })
+    await go('Offices')
+    await page.locator('tbody tr', {hasText: 'Dallas'}).waitFor()
+    await idle()
+    assert.equal(lists, 2)
+    await page.unroute('**/api/history')
     await page.unroute('**/api/hosts')
+    await go('Hosts')
     // Offices is opened afresh while the last step of another one runs. It waits for the list.
     await go('Offices')
     let asks = 0

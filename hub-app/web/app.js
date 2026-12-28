@@ -274,8 +274,8 @@ const demosMade = () => made.filter(row => row.job === 'demo')
 // An office that got ready while the page was open is only in the list of jobs.
 const officesMade = () => {
     const rows = made.filter(row => row.job === 'office')
-    const late = info.jobs.filter(job => job.office && job.state === 'done' && !known.includes(job.id)).map(job => ({what: job.office.name, server: job.name}))
-    return [...late.filter(job => !rows.some(row => row.what === job.what && row.server === job.server)), ...rows]
+    const late = info.jobs.filter(job => job.office && job.state === 'done' && !known.includes(job.id)).map(job => ({what: job.office.name, server: job.name, zone: job.office.zone}))
+    return [...late.filter(job => !rows.some(row => row.server === job.server && row.zone.toLowerCase() === job.zone.toLowerCase())), ...rows]
 }
 const during = run => made.filter(row => row.call === run).reverse()
 
@@ -395,6 +395,7 @@ function officeRange(value) {
 async function office(id) {
     clearTimeout(timer)
     info = await json('hosts')
+    if (officesMade().some(row => !row.run)) await load() // One got ready since the list was read.
     const {setup, jobs} = info
     const key = 'office/' + (id || '')
     const previous = id && jobs.find(job => job.id === id)
