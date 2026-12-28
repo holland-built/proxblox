@@ -120,6 +120,8 @@ This was done on the real Portal with version 1.3.0 on December 26, 2026, with a
 | Restore it | Back in 3 seconds, with all 6 names |
 | **Undo this demo** | 16 things removed, nothing left |
 
+The pictures below are from version 1.3, so the tabs at the top look different now.
+
 The lab server answers for the name added during the call:
 
 ![The demo script. Step 6 shows the lab server's answer for the new name.](guide/live-answer.png)
