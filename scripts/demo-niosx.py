@@ -176,9 +176,18 @@ def plan(c):
 
 
 def build(c):
+    request = ENV("NIOSX_DEMO_JOB")
+    if request:     # finish holds the write lock, even across two app processes
+        for filename in os.listdir(shared.RUNS):
+            if filename.endswith(".json"):
+                previous = shared.load(filename[:-5])
+                if previous.get("demo_job") == request and previous["status"] != "cleared":
+                    raise Stop("This demo is already on record. Look in Undo.")
     context(c)
     run = {"run": "%s-%s-%s" % (c.name, time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(2)), "name": c.name,
            "region": c.region, "account": account(), "status": "building", "created": time.time(), "made": []}
+    if request:
+        run["demo_job"] = request
     look(c)
     run.update(space=c.owner + "-" + c.name, block=str(c.block), zone=c.zone,
                names=[[n, str(ip)] for n, ip in c.names], server=c.server or "", ip=c.ip or "", links={})

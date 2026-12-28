@@ -116,6 +116,18 @@ def name_server(answer, flags=b"\x84\0"):
     return dict(STUB_HOST_REGISTERED="1", STUB_HOST_IP="127.0.0.1", NIOSX_DNS_PORT=str(sock.getsockname()[1])), asked
 
 
+@test("one host job cannot build two demos, even with another name")
+def once(ws):
+    job = dict(NIOSX_DEMO_JOB="abc123")
+    same(demo(ws, "build", *ARGS, **job)[0], 0, "first build")
+    same(record(ws).get("demo_job"), "abc123", "job")
+    before = sent(ws, "POST")
+    rc, out = demo(ws, "build", "--name", "second", "--region", "Europe", **job)
+    assert rc and "already on record" in out, out
+    same(sent(ws, "POST"), before, "no second write")
+    same(record(ws)["status"], "built", "original record")
+
+
 @test("plan lists every object with its address, writes nothing, and starts with the first step")
 def _(ws):
     for region, net in (("Americas", "10.0"), ("Europe", "10.16"), ("Asia Pacific", "10.32")):

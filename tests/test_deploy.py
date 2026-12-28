@@ -26,8 +26,8 @@ PIN = ("--vmid", "250", "--name", "tester-250")
 
 # ---- the service menu: does it render, and does it parse both forms? ----
 case("menu renders, Enter takes the default", inputs=["", "", ""], env=HALT,
-     has=["Services available in this tenant:", "1) dfp", "10) dgw",
-          ">> services: dns,dhcp"], hasnt=["orpheus"])
+     has=["Services available in this tenant:", "1) dfp", "9) dgw",
+          ">> services: dns,dhcp"], hasnt=["orpheus", "msad"])
 case("numbers pick services", inputs=["", "", "2,3"], env=HALT, has=[">> services: dns,dhcp"])
 case("names pick services", inputs=["", "", "dns,ntp"], env=HALT, has=[">> services: dns,ntp"])
 case("numbers and names mixed", inputs=["", "", "2,ntp"], env=HALT, has=[">> services: dns,ntp"])
@@ -49,6 +49,9 @@ for args in (("--services", "dns,orpheus") + PIN, ("--services=orpheus",) + PIN)
 case("unreachable API falls back to the cached list, and says so",
      inputs=["", "", ""], env=dict(HALT, STUB_APPS_FAIL="1"),
      has=["using a cached list", "snapshot 2026-09-02", ">> services: dns,dhcp"])
+for env in (HALT, dict(HALT, STUB_APPS_FAIL="1")):
+    case("MS AD Sync is refused on a new host", args=("--services", "msad") + PIN, env=env, rc=1,
+         has=["is not a service this tenant offers"], log_hasnt=["RSYNC", "ALLOCATE", "REMOTE-SCRIPT"])
 case("--services is validated against the LIVE tenant, not the snapshot",
      args=("--services", "dns") + PIN, env=HALT,
      has=[">> CSP API key OK"])

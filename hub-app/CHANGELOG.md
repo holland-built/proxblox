@@ -1,3 +1,10 @@
+# 1.7.0
+
+- Choose **Just a host**, **Branch office** or **Customer demo** on Hosts. Your answers stay when you switch.
+- A demo can build its own host. Proxblox checks the name before building and picks up where it stopped after a restart. Undo removes the demo and leaves the host.
+- Discovery Gateway and Network Discovery start with larger sizes. You can change them.
+- MS AD Sync still shows on existing hosts. It is no longer offered on the build form.
+
 # 1.6.0
 
 - Offices has its own tab: make a branch office there, and see and undo the ones you have.

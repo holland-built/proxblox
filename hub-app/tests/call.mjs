@@ -5,7 +5,7 @@ import {readdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {createRequire} from 'node:module'
 
 const root = execFileSync('npm', ['root', '-g'], {encoding: 'utf8'}).trim()
-export const playwright = createRequire(import.meta.url)(root + '/@playwright/test/node_modules/playwright')
+export const playwright = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || root + '/@playwright/test/node_modules/playwright')
 
 // The page as a person uses it: by mouse, or by keyboard alone. Every screen it stops at is checked.
 export function hands(page, keyboard = false) {
@@ -33,7 +33,7 @@ export function hands(page, keyboard = false) {
             if (/\.\/niosx|--[a-z]|undefined|\[object|NaN/.test(document.body.innerText)) wrong.push('Words for a programmer: ' + document.body.innerText)
             for (const node of document.querySelectorAll('a, button, input, select, textarea, summary')) {
                 if (!node.checkVisibility() || node.matches('.skip')) continue
-                const {height, width, right} = (node.type === 'checkbox' ? node.labels[0] : node).getBoundingClientRect() // the words count as the box
+                const {height, width, right} = (['checkbox', 'radio'].includes(node.type) ? node.labels[0] : node).getBoundingClientRect() // the words count as the box
                 if (width < 44 || height < 44) wrong.push('Too small: ' + node.outerHTML)
                 if (right > innerWidth + 1) wrong.push('Cut off: ' + node.outerHTML)
                 if (node.matches('input, select, textarea') && !node.labels.length) wrong.push('No label: ' + node.name)
@@ -220,6 +220,86 @@ export async function wholeCall(hand, {picture} = {}) {
     await check()
 }
 
+export async function wholePurpose({page, fill, go, check, press, heading, see, tick, calls}) {
+    const choice = name => page.getByRole('radio', {name, exact: true})
+    const value = name => page.getByLabel(name, {exact: true}).inputValue()
+    await page.locator('tbody tr', {hasText: 'sample-254'}).waitFor()
+    assert(await choice('Just a host').isChecked())
+    if (page.viewportSize().width === 1440) {
+        const box = await page.getByRole('button', {name: 'Build host'}).boundingBox()
+        assert(box.y + box.height <= 900)
+    }
+    await check()
+    assert.deepEqual(await page.getByRole('checkbox').evaluateAll(nodes => nodes.map(node => node.value)), ['dns', 'dhcp', 'ntp'])
+    await fill('Name', 'sample-900')
+    await page.getByText('More services', {exact: true}).click()
+    await tick('Network Discovery')
+    await see('8 processors, 16 GB memory, 100 GB disk')
+    await tick('Network Discovery')
+    await see('3 processors, 4 GB memory, 64 GB disk')
+    await tick('Discovery Gateway')
+    await see('4 processors, 4 GB memory, 64 GB disk')
+    await tick('Discovery Gateway')
+    await tick('Data Connector')
+    await page.locator('.size summary').click()
+    await fill('Memory in GB', '12')
+    await choice('Branch office').click()
+    await page.waitForFunction(() => document.querySelector('input[name=network]')?.value)
+    assert.equal(await value('Network'), '198.51.100.0/24')
+    await fill('Office name', 'Boston')
+    await fill('Network', '203.0.113.0/24')
+    await go('Change host or zone')
+    await heading('New branch office')
+    assert.equal(await value('Office name'), 'Boston')
+    assert.equal(await value('Network'), '203.0.113.0/24')
+    assert.equal(await value('DNS zone'), 'boston.lab.example.com')
+    await go('Hosts')
+    await choice('Branch office').press('ArrowDown')
+    assert(await choice('Customer demo').evaluate(el => el === document.activeElement))
+    await fill('Customer or call name', 'Acme Bank')
+    await page.locator('select[name=region]').selectOption('Europe')
+    await go('Use a host you have')
+    await heading('Prepare a customer demo')
+    assert.equal(await value('Customer or call name'), 'Acme Bank')
+    assert.equal(await page.locator('select[name=region]').inputValue(), 'Europe')
+    await go('Hosts')
+    assert(await choice('Customer demo').isChecked())
+    await choice('Customer demo').press('ArrowUp')
+    assert.equal(await value('Office name'), 'Boston')
+    assert.equal(await value('Network'), '203.0.113.0/24')
+    await choice('Just a host').click()
+    assert.equal(await value('Name'), 'sample-900')
+    assert(await page.getByRole('checkbox', {name: 'Data Connector'}).isChecked())
+    await see('3 processors, 12 GB memory, 64 GB disk')
+    await choice('Customer demo').click()
+    assert.equal(await value('Customer or call name'), 'Acme Bank')
+    assert.equal(await page.locator('select[name=region]').inputValue(), 'Europe')
+    await press('Build host and demo')
+    await heading('acme-bank demo is being built', {timeout: 60000})
+    const [build] = calls.filter(c => c.path === '/api/host-build')
+    assert.deepEqual(build.demo, {name: 'acme-bank', region: 'Europe'})
+    assert.deepEqual(build.services, ['dns', 'dhcp'])
+    await see('Demo site, DNS zone and names')
+    await see(/acme-bank demo is ready\./, {timeout: 60000})
+    await page.locator('tbody tr', {hasText: 'acme-bank demo'}).waitFor()
+    await go('Open it')
+    await heading('acme-bank')
+    await check()
+    await go('Hosts')
+    await fill('Customer or call name', 'Acme Bank')
+    await press('Build host and demo')
+    await heading('acme-bank demo is not finished', {timeout: 60000})
+    await press('Change the demo')
+    await page.locator('[data-job]').waitFor({state: 'detached'})
+    assert.equal(await value('Customer or call name'), 'Acme Bank')
+    await choice('Branch office').click()
+    await press('Build host and office')
+    await see(/Boston office is ready/, {timeout: 60000})
+    const [office] = calls.filter(c => c.path === '/api/host-office')
+    assert.deepEqual([office.server, office.zone, office.network], ['', 'boston.lab.example.com', '203.0.113.0/24'])
+    await check()
+}
+
 // Build a host, look at it, put a demo on it, and remove it. The real scripts run against practice's Proxmox.
 export async function wholeHost(hand, {picture} = {}) {
     const {page, calls, idle, see, check, press, go, fill, tick, use, heading, agree} = hand
@@ -228,9 +308,10 @@ export async function wholeHost(hand, {picture} = {}) {
     await row('sample-254').waitFor(slow)
     await idle()
     assert.equal(await page.locator('header nav a').first().innerText(), 'Hosts')
-    await see(/ready to use in 10 to 15 minutes\.$/)
+    await see('A NIOS-X server on your Proxmox, joined to the Portal in 10 to 15 minutes.')
+    await use(page.locator('summary', {hasText: 'More services'}))
     assert.deepEqual(await page.getByRole('checkbox').evaluateAll(nodes => nodes.map(node => node.value + node.checked)),
-        ['dnstrue', 'dhcptrue', ...['ntp', 'anycast', 'cdc', 'msad', 'dfp', 'authn', 'dgw', 'discovery'].map(id => id + 'false')])
+        ['dnstrue', 'dhcptrue', ...['ntp', 'anycast', 'cdc', 'dfp', 'authn', 'dgw', 'discovery'].map(id => id + 'false')])
     assert.equal(await page.getByLabel('Name', {exact: true}).inputValue(), 'sample-255')
     assert.equal(await row('sample-250').count() + await row('sample-west-252').count(), 0, 'only hosts of this person, in this Proxmox')
 
