@@ -65,7 +65,7 @@ Moves networks and their DHCP ranges from one DHCP server or HA pair to another.
 | Undo | Puts back only what that move changed, and only where nobody changed it since. If the Portal's answer to a change got lost, Undo tells you which one to look at, and still puts back the rest. |
 | During a demo | A move made for an open demo is undone with that demo. Choose **No demo** under **For** to keep it apart. |
 
-This has been tried with practice data only, not from this page on a real account.
+Tried from this page on a real account with two made-up networks and their ranges, moved and put back. Not tried with devices that were using their addresses.
 
 ## Get a deleted zone back
 
