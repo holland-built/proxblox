@@ -1,3 +1,12 @@
+# 1.6.0
+
+- Offices has its own tab: make a branch office there, and see and undo the ones you have.
+- Your hosts show which office or demo uses each one.
+- Make changes is now Changes, with its nine jobs in groups. "Add a subnet with DHCP" is now "Add a network".
+- A change belongs to a demo only when you start it from that demo, or choose the demo under For. Before, it went to your newest demo by itself, and undoing that demo also undid the change.
+- Undo now says that hosts are not in its list, and links to them.
+- Pages wait a moment for an office that is being finished, instead of saying that a job is running.
+
 # 1.5.0
 
 - New branch office: one press makes a host with its own network, DHCP range and DNS zone, on a new host or on one you have. Undo removes the network, DHCP and DNS again.

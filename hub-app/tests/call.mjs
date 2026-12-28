@@ -45,8 +45,10 @@ export function hands(page, keyboard = false) {
         await locator.waitFor()
         if (!keyboard) return locator.click()
         for (let n = 0; n < 90; n++) {
-            if (await locator.evaluate(node => node === document.activeElement)) {
-                assert(await locator.evaluate(node => getComputedStyle(node).outlineStyle !== 'none'), 'No focus ring')
+            // One look: the list of hosts can be drawn again between two.
+            const ring = await locator.evaluate(node => node === document.activeElement && getComputedStyle(node).outlineStyle)
+            if (ring) {
+                assert.notEqual(ring, 'none', 'No focus ring')
                 return page.keyboard.press(key)
             }
             await page.keyboard.press(back)
@@ -77,7 +79,7 @@ export function hands(page, keyboard = false) {
 // The first screen of a new installation, then the front page.
 export async function begin({page, press, fill, heading}) {
     await heading('Your initials')
-    assert.equal(await page.locator('header nav a[data-off]').count(), 4)
+    assert.equal(await page.locator('header nav a[data-off]').count(), 5)
     await fill('Initials', 'sample')
     await press('Save')
     await heading('Build a host')
@@ -134,7 +136,7 @@ export async function wholeCall(hand, {picture} = {}) {
     await see(/sample-251 answered: loans\.acme-bank\S* is at 192\.0\.2\.20/)
 
     await go('Add a network')
-    await fill('Subnet and size', '192.0.2.128/25')
+    await fill('Network and size', '192.0.2.128/25')
     await fill('Name', 'Boston office')
     await fill('DHCP range (optional)', '192.0.2.40-192.0.2.50')
     await press('See the plan')
@@ -142,7 +144,7 @@ export async function wholeCall(hand, {picture} = {}) {
     await idle()
     assert.equal(await page.evaluate(() => document.activeElement.name), 'range')
     await fill('DHCP range (optional)', '192.0.2.140-192.0.2.200')
-    await agree('Add subnet')
+    await agree('Add network')
     await see(/DHCP 192\.0\.2\.140 to 192\.0\.2\.200/)
 
     await go('Add many names')
@@ -162,7 +164,6 @@ export async function wholeCall(hand, {picture} = {}) {
     await agree('Save list')
     await heading('A domain list')
 
-    await go('Make changes')
     await go('Copy a zone')
     await fill('Name of the copy', 'copy.example.net')
     await agree('Copy zone', 'A new zone will be made with 36 records.')
@@ -183,8 +184,10 @@ export async function wholeCall(hand, {picture} = {}) {
     await see('Not ready to show.')
     await see(/Turned off: DNS zone acme-bank/)
 
-    await go('Make changes')
+    // The other jobs in the menu stay with the demo you came from.
+    await go('Add a name')
     await go('Change a tag on many blocks')
+    assert.equal(await page.locator('select[name=call]').evaluate(node => node.selectedOptions[0].text), 'acme-bank')
     await fill('Tag to set', 'Site')
     await fill('New value', 'Boston')
     await press('See the plan')
@@ -213,7 +216,7 @@ export async function wholeCall(hand, {picture} = {}) {
     await press('Undo this demo')
     await heading('Nothing of yours is left for acme-bank')
     await go('Undo')
-    await see('Nothing to undo. Nothing you made here is left.')
+    await see('Nothing to undo.')
     await check()
 }
 
@@ -285,7 +288,7 @@ export async function wholeHost(hand, {picture} = {}) {
     await see(/sample-255 answered/)
 
     await go('Hosts')
-    await row('sample-255').getByText('acme', {exact: true}).waitFor(slow)
+    await row('sample-255').getByText('acme demo', {exact: true}).waitFor(slow)
     await press('Remove: sample-255')
     await heading('Remove sample-255?', slow)
     await see('Its services: DNS, DHCP and Data Connector')
@@ -406,10 +409,10 @@ export async function wholeMove({page, idle, see, check, press, go, fill, headin
     await undo()
     await press('Undo')
     await see(/^Undone/)
-    await see('Nothing to undo. Nothing you made here is left.')
+    await see('Nothing to undo.')
 
     // Without anything that has to stay.
-    await go('Make changes')
+    await go('Changes')
     await heading('Move DHCP')
     await idle()
     await from.selectOption({label: 'old-pair (HA pair)'})
@@ -423,7 +426,7 @@ export async function wholeMove({page, idle, see, check, press, go, fill, headin
     await see('5 things will be put back as before.')
     await press('Undo')
     await see(/^Undone: Network/)
-    await see('Nothing to undo. Nothing you made here is left.')
+    await see('Nothing to undo.')
     await check()
     // Whose is whose, also when somebody's initials start with yours, and when nothing is yours.
     const listed = async (list, act) => {
@@ -438,7 +441,7 @@ export async function wholeMove({page, idle, see, check, press, go, fill, headin
             await check()
         } finally { await page.unroute('**/api/names') }
     }
-    await go('Make changes')
+    await go('Changes')
     await listed(['samples-1', 'sample-1', 'SAMPLE_pair', 'Sample 3', 'sample', 'the-sample-4'], async () => {
         for (const node of [from, to]) assert.deepEqual(await groups(node), {Yours: ['sample-1', 'SAMPLE_pair (HA pair)', 'Sample 3'], 'Everyone else’s': ['samples-1', 'sample', 'the-sample-4']})
     })
@@ -449,9 +452,11 @@ export async function wholeMove({page, idle, see, check, press, go, fill, headin
 }
 
 export async function wholeOffice({page, see, check, go, fill, heading, press, idle}) {
-    await go('New branch office')
+    const lit = () => page.locator('header nav [aria-current]').innerText()
+    await go('Offices')
     await heading('New branch office')
-    assert.equal(await page.locator('nav [aria-current]').innerText(), 'Hosts')
+    assert.equal(await lit(), 'Offices')
+    assert.equal(await page.getByRole('heading', {name: 'Your offices'}).count(), 0, 'no empty list')
     await fill('Office name', 'Dallas')
     await see('198.51.100.100 to .199')
     await see('dallas.lab.example.com')
@@ -467,14 +472,21 @@ export async function wholeOffice({page, see, check, go, fill, heading, press, i
     await fill('Office name', 'Dallas')
     await press('Build branch office')
     await see('Network, DHCP and DNS')
+    assert.equal(await lit(), 'Hosts', 'the build is followed on Hosts')
+    await go('Offices')
+    await see(/^Dallas office is being built\./)
     await check()
+    await go('See how far it is: Dallas')
     await see(/Dallas office is ready/, {timeout: 60000})
+    await page.locator('tbody tr', {hasText: 'sample-255'}).getByRole('link', {name: 'Dallas office'}).waitFor({timeout: 60000})
+    await check()
     await press('Remove: sample-255')
     await see(/This host serves Dallas office/)
     await press('Cancel')
     await heading('Build a host')
-    await go('New branch office')
+    await go('Dallas office')
     await heading('New branch office')
+    assert.deepEqual((await page.locator('tbody tr').evaluateAll(rows => rows.map(row => [...row.cells].slice(0, 4).map(cell => cell.innerText)))), [['Dallas', 'sample-255', '198.51.100.0/24', 'branch.example.com']])
     await see('203.0.113.0/24')
     await page.getByRole('combobox', {name: 'Host'}).selectOption('sample-255')
     await see('Already on, runs DNS and DHCP')
@@ -495,11 +507,59 @@ export async function wholeOffice({page, see, check, go, fill, heading, press, i
     assert.deepEqual([asked.job, asked.forget], ['office', asked.run + '-2'])
     await page.unroute('**/api/clear')
     await go('Undo')
+    // The office gets ready between two looks: it is listed once.
+    const answer = (path, change) => page.route('**/api/' + path, async route => {
+        const real = await route.fetch()
+        await route.fulfill({response: real, body: JSON.stringify(change(await real.json()))})
+    })
+    let looks = 0
+    await answer('hosts', body => looks++ ? body : {...body, jobs: []})
+    await go('Hosts')
+    const used = page.locator('tbody tr', {hasText: 'sample-255'}).locator('.uses')
+    await used.waitFor({timeout: 60000})
+    assert(looks > 1)
+    assert.equal(await used.innerText(), 'Dallas office')
+    // It gets ready just after Offices read its list: the list is read again.
+    looks = 0
+    let lists = 0
+    await page.route('**/api/history', async route => {
+        const real = await route.fetch()
+        await route.fulfill({response: real, body: lists++ ? await real.text() : (await real.text()).split('\n').filter(line => !line.includes('"job": "office"') && !line.includes('"job":"office"')).join('\n')})
+    })
+    await go('Offices')
+    await page.locator('tbody tr', {hasText: 'Dallas'}).waitFor()
+    await idle()
+    assert.equal(lists, 2)
+    await page.unroute('**/api/history')
+    await page.unroute('**/api/hosts')
+    await go('Hosts')
+    // Offices is opened afresh while the last step of another one runs. It waits for the list.
+    await go('Offices')
+    let asks = 0
+    await answer('state', body => ({...body, busy: true}))
+    await answer('hosts', body => ({...body, jobs: [...body.jobs, {...body.jobs.find(job => job.office), id: 'x', state: 'running', office: {name: 'Austin'}}]}))
+    await page.route('**/api/history', route => asks++ ? route.continue() : route.fulfill({status: 409, contentType: 'application/json', body: '{"error":"A job is still running. Wait for it to finish."}'}))
+    await page.reload()
+    await see(/^Austin office is being built\./)
+    await idle()
+    assert.equal(asks, 2)
+    assert.equal(await page.locator('tbody tr').count(), 1)
+    for (const path of ['state', 'hosts', 'history']) await page.unroute('**/api/' + path)
+    // Proxmox is not needed to see an office or to undo it.
+    await answer('hosts', body => ({...body, setup: {...body.setup, ready: false}}))
+    await page.reload()
+    await see(/^Proxmox is not set up yet/)
+    await idle()
+    await page.unroute('**/api/hosts')
     await press('Undo: Dallas')
     await see('7 things will be removed.')
     await press('Undo')
     await see(/^Undone: Dallas office/)
+    await heading('New branch office')
     await idle()
+    assert.equal(await page.getByRole('heading', {name: 'Your offices'}).count(), 0)
+    await go('Hosts')
+    await page.locator('tbody tr', {hasText: 'sample-255'}).getByRole('button', {name: /^Build a demo/}).waitFor({timeout: 60000})
     await check()
 }
 

@@ -11,11 +11,13 @@ Build a NIOS-X host on your Proxmox and join it to the Infoblox Portal. Prepare 
 
 | Menu | What it is for |
 |---|---|
-| Hosts | Build a host, watch it being built, turn it on or remove it. From here you also open [New branch office](#new-branch-office) and [Clear old hosts](#clear-old-hosts). |
+| Hosts | Build a host, watch it being built, turn it on or remove it. **Used by** shows the office or demo on each host. From here you also open [Clear old hosts](#clear-old-hosts). |
+| Offices | Make a [branch office](#new-branch-office), and see or undo the ones you have. |
 | Demos | Your open demo and its script. What you add during the call becomes a new step in it. |
-| Make changes | Nine jobs. [Move DHCP](#move-dhcp) is the first. The others are already filled in for your demo: a DNS name, a reserved IP, a subnet with DHCP, an address block, many at once, a domain list, a zone copy, and a tag on many blocks. |
+| Changes | Nine jobs in groups: DHCP ([Move DHCP](#move-dhcp)), DNS (add a name, copy a zone), addresses (add a network, reserve an IP, add an address block, change a tag on many blocks), and more (add many at once, save a domain list). |
 | Undo | Everything you made that is still there, by demo. |
 
+- A change belongs to a demo only when you start it with the demo's own buttons under **If they ask**, or choose the demo under **For**. It is then filled in for that demo and undone with it.
 - **Save a domain list** only saves the list. A security policy must use it for it to take effect, and Proxblox never changes a policy.
 - **Change a tag on many blocks** also changes blocks Proxblox did not make. Undo puts the old values back, except where somebody changed them since.
 - After a zone copy, **Old zone** disables or deletes the original. You type the word to confirm. **Undo** turns a disabled zone on again. A deleted zone is restored in the Portal instead ([how](#get-a-deleted-zone-back)). A copy stays when its old zone is off or deleted.
@@ -50,7 +52,7 @@ The first eight have been started together on one real host with 4 GB of memory.
 
 ## New branch office
 
-Makes a host with its own network, DHCP and DNS in one go. Open it with the link under **Build host**.
+Makes a host with its own network, DHCP and DNS in one go. Open **Offices**.
 
 1. Type the office name. The DNS zone fills itself in, and a free-looking network is picked for you. Change either if you like.
 2. Leave **Build a new one**, or pick one of your hosts that is on and runs DNS and DHCP.
@@ -61,8 +63,9 @@ Makes a host with its own network, DHCP and DNS in one go. Open it with the link
 | Network | From /16 to /27. Of a /24, DHCP hands out .100 to .199. |
 | DNS | The zone gets three names: `router`, `printer` and `files`. |
 | IP space | A new host gets a space of its own, named after you and the office. A host that already has one keeps it. |
+| While it is made | Follow it on **Hosts**. Once it is ready, it is listed under **Your offices**. |
 | If it stops | The host is not built twice. The page says what was made and what to do. |
-| Undo | Removes the network, DHCP and DNS. The host stays until you remove it. |
+| Undo | Under **Your offices**, or on **Undo**. Removes the network, DHCP and DNS. The host stays until you remove it. |
 
 ## Clear old hosts
 
@@ -76,7 +79,7 @@ Lists your hosts that have been off for 7 days or more and are used by no networ
 
 ## Move DHCP
 
-Moves networks and their DHCP ranges from one DHCP server or HA pair to another. Open **Make changes**, or choose **Move DHCP here** next to one of your hosts. That link shows once the host is on, runs DHCP and is in the Portal.
+Moves networks and their DHCP ranges from one DHCP server or HA pair to another. Open **Changes**, or choose **Move DHCP here** next to one of your hosts. That link shows once the host is on, runs DHCP and is in the Portal.
 
 1. Pick **From** and **To**. Names that start with your initials come first, and the plan warns you about any other. Fill in **Only these networks** to move a few, or leave it empty for all.
 2. **See the plan** lists what will move, what stays and why. It changes nothing.
@@ -89,7 +92,7 @@ Moves networks and their DHCP ranges from one DHCP server or HA pair to another.
 | A range with no server | It hands out no addresses before the move, and none after it. |
 | Not in **To** | NIOS servers, and a server that is part of an HA pair. Pick the pair. |
 | Undo | Puts back only what that move changed, and only where nobody changed it since. If the Portal's answer to a change got lost, Undo tells you which one to look at, and still puts back the rest. |
-| During a demo | A move made for an open demo is undone with that demo. Choose **No demo** under **For** to keep it apart. |
+| During a demo | A move stays apart from your demos. Choose a demo under **For** to have it undone with that demo. |
 
 Tried from this page on a real account with two made-up networks and their ranges, moved and put back. Not tried with devices that were using their addresses.
 
@@ -116,6 +119,8 @@ This was done on the real Portal with version 1.3.0 on December 26, 2026, with a
 | Delete the old zone | In the Portal's recycle bin seconds later |
 | Restore it | Back in 3 seconds, with all 6 names |
 | **Undo this demo** | 16 things removed, nothing left |
+
+The pictures below are from version 1.3, so the tabs at the top look different now.
 
 The lab server answers for the name added during the call:
 
