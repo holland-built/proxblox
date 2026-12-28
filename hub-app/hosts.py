@@ -1,7 +1,7 @@
 """Build, start and remove hosts. The scripts do the work, one job at a time. This keeps what happened, so the page can close."""
-import ipaddress
-import base64, hashlib, json, os, re, secrets, shutil, signal, subprocess, tempfile, threading, time, uuid
+import base64, fcntl, hashlib, ipaddress, json, os, re, secrets, shutil, signal, subprocess, tempfile, threading, time, uuid
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent
@@ -16,6 +16,7 @@ USUAL = [4, 39, 209, 1, 470]        # seconds per step of the first real build, 
 WAIT = 30 * 60                      # how long a new machine may take to reach the Portal
 NO_KEY = "Save the private SSH key for Proxmox in a file named .proxblox-proxmox-key in your home folder, then open Holland Hub again."
 NO_TOKEN = "Save the Portal's join token in a file named .proxblox-join-token in your home folder, then open Holland Hub again."
+NOT_YET = re.compile(r"is not online|Expected one host|Could not match this host|Could not find exactly one|Check that .* is running")
 UNEXPECTED = "Proxblox stopped unexpectedly. Look at Your hosts before you try again."
 
 # What the scripts and their tools say, and what a person can do about it. The first match counts.
@@ -77,7 +78,8 @@ class Hosts:
         self.pending, self.terraform, self.builds = root / "pending", root / "terraform", root / "builds"
         self.pause = float(os.getenv("PROXBLOX_PRACTICE_PAUSE") or 1) if hub.practice else float(os.getenv("PROXBLOX_POLL") or 20)
         self.lock, self.listing, self.running = threading.RLock(), threading.Lock(), threading.Lock()
-        self.wake, self.closed, self.processes, self.held, self.last = threading.Event(), False, set(), None, None
+        self.wake, self.closed, self.processes, self.held, self.last = threading.Event(), False, set(), {}, None
+        self.kept = root / "kept.json"
         self.offered = None
         self.private = Path(tempfile.mkdtemp(prefix="proxblox-"))
         self.terraform.mkdir(exist_ok=True)
@@ -266,6 +268,11 @@ class Hosts:
             match = re.match(r"  (\d+)\s+(\S+)\s+([0-9a-f:]{17})\s+(\w+)(.*)", line)
             if match and mine.fullmatch(match[2]):
                 row = rows.setdefault(match[2], dict(name=match[2], state="", ip="", services=[]))
+                if row.get("vmid") or match[4] not in ("stopped", "running"):
+                    row["uncertain"] = True
+                size = re.search(r" disk:(\d+)", match[5])
+                if size:
+                    row["disk"] = int(size[1])
                 record = self.record(match[1])
                 row.update(vmid=match[1], on=match[4] == "running",
                            built=bool(record) and match[5].endswith("build:" + record["build"]) and record["mac"] in ("", match[3]))
@@ -349,16 +356,26 @@ class Hosts:
             raise Refused("Five are waiting already. Let some finish first.")
 
     def add(self, **job):
+        return dict(id=self.enqueue([job])[0])
+
+    def enqueue(self, entries):
         with self.lock:
-            self.room()
+            if len(self.active()) + len(entries) > 5:
+                raise Refused("Up to five hosts at a time. Let some finish first.")
             if self.hub.practice:
                 self.seed()
-            job = dict(dict(id=secrets.token_hex(6), state="queued", vmid="", text="", times=[], asked=time.time(), ended=0), **job)
+            batch = [dict(dict(id=secrets.token_hex(6), state="queued", vmid="", text="", times=[], asked=time.time(), ended=0), **job)
+                     for job in entries]
             old = [j["id"] for j in self.jobs if j["state"] == "done"][:-20]         # what is not finished is never forgotten
-            self.jobs = [*(j for j in self.jobs if j["id"] not in old), job]
-            self.save()
+            before = self.jobs
+            self.jobs = [*(j for j in before if j["id"] not in old), *batch]
+            try:
+                self.save()
+            except OSError:
+                self.jobs = before
+                raise
         self.wake.set()
-        return dict(id=job["id"])
+        return [job["id"] for job in batch]
 
     def seed(self):
         subprocess.run(["python3", "-c", "import practice_host; practice_host.seed()"], cwd=APP, env=self.hub.env, check=True)
@@ -445,7 +462,7 @@ class Hosts:
         if (now["problem"] or len(rows) != 1 or not rows[0]["on"] or rows[0]["state"] != "online"
                 or not {"dns", "dhcp"}.issubset(rows[0]["services"])):
             raise Refused(now["problem"] or "Pick a host that is on and runs DNS and DHCP.", "server")
-        return self.add(kind="office", office=office, name=server, request=request, host_ready=True, services=[])
+        return self.add(kind="office", office=office, name=server, vmid=rows[0]["vmid"], request=request, host_ready=True, services=[])
 
     @contextmanager
     def office_lock(self):
@@ -483,6 +500,18 @@ class Hosts:
             raise Failed(why)
         raise Failed("")
 
+    def office_plan(self, job):
+        """A host that was just built can take a few minutes to show up everywhere in the Portal."""
+        until = time.monotonic() + (300 if job["kind"] == "build" else 0)
+        while True:
+            try:
+                return self.office_command(job, "plan")
+            except Failed as error:
+                if time.monotonic() > until or not NOT_YET.search(str(error)):
+                    raise
+            self.wake.wait(self.pause)
+            self.wake.clear()
+
     def office_records(self, job):
         return [r for r in self.office_runs() if r.get("office_job") == job["id"]]
 
@@ -495,7 +524,7 @@ class Hosts:
                     if len(saved) == 1 and saved[0]["status"] == "built":
                         return
                     raise Failed("This office was started earlier.")
-                plan = self.office_command(job, "plan")
+                plan = self.office_plan(job)
                 result = self.office_command(job, "apply", "--check=" + plan["check"])
                 saved = self.office_records(job)
                 if len(saved) != 1 or saved[0]["run"] != result.get("run") or saved[0]["status"] != "built":
@@ -549,20 +578,148 @@ class Hosts:
         vmid = body.get("vmid")
         return self.add(kind="start", name=self.mine(vmid)["name"], vmid=vmid, services=[])
 
+    # ---- clear old hosts ----
+    def kept_hosts(self):
+        try:
+            keys = json.loads(self.kept.read_text())
+            if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+                raise ValueError
+            return set(keys)
+        except FileNotFoundError:
+            return set()
+        except ValueError:
+            raise Refused("Could not read the hosts you kept. Check the saved list before trying again.")
+
+    def keep(self, body, field):
+        vmid = field(body, "vmid", r"[1-9][0-9]{2,8}")
+        name = field(body, "name", r"[A-Za-z0-9-]{1,63}")
+        if type(body.get("keep")) is not bool or not name.startswith(self.hub.owner() + "-"):
+            raise Refused("Choose a host from the list.")
+        with self.lock:
+            keys = self.kept_hosts()
+            (keys.add if body["keep"] else keys.discard)(vmid + ":" + name)
+            tmp = self.kept.with_suffix(".tmp")
+            tmp.write_text(json.dumps(sorted(keys)))
+            tmp.replace(self.kept)
+            if self.kept_hosts() != keys:
+                raise Refused("Could not save that choice. Try again.")
+        return dict(ok=True)
+
+    def usage(self):
+        code, output = self.run(["old", "--json"])
+        try:
+            rows = json.loads(output)
+            if not code and isinstance(rows, list):
+                found = {r["name"]: r for r in rows}
+                if len(found) == len(rows):
+                    return found
+        except (ValueError, TypeError, KeyError):
+            pass
+        raise Refused("Could not check what uses your hosts. Check the Portal and try again.")
+
+    def old(self, body=None, field=None, job=None):
+        self.need_setup()
+        uses = self.usage()
+        now = self.list()
+        if now["problem"] or not now["next"]:
+            raise Refused(now["problem"] or "Could not read all your machines. Check Proxmox and try again.")
+        busy = set()
+        try:
+            folder = self.root / "runs"
+            if folder.exists():
+                for path in folder.iterdir():
+                    if path.suffix == ".json":
+                        run = json.loads(path.read_text())
+                        if not isinstance(run["status"], str) or not isinstance(run.get("server", ""), str):
+                            raise ValueError
+                        if run["status"] != "cleared":
+                            busy.add(run.get("server", ""))
+        except (KeyError, TypeError, ValueError, OSError):
+            raise Refused("Could not check open demos and changes. Check their saved records first.")
+        active = [j for j in self.active() if j is not job]
+        kept, rows, used = self.kept_hosts(), [], []
+        for row in now["hosts"]:
+            name, vmid = row["name"], row["vmid"]
+            if row.get("uncertain"):
+                raise Refused("Check the names and power of your machines on Proxmox, then try again.")
+            if not vmid or row.get("gone") or name in busy or row["on"]:
+                continue
+            if any(j["vmid"] == vmid or name in (j["name"], j.get("shown")) for j in active):
+                continue
+            host = uses.get(name, {})
+            if host.get("uses") is None or not host.get("disconnected_at"):
+                continue
+            try:
+                last = datetime.fromisoformat(host["disconnected_at"].replace("Z", "+00:00"))
+                if not last.tzinfo:
+                    raise ValueError
+                stamp = last.timestamp()
+            except (AttributeError, ValueError, OverflowError):
+                raise Refused("Check the last connection time for %s in the Portal." % name)
+            days = int((time.time() - stamp) // 86400)
+            if days >= 7 and host["uses"]:
+                used.append(dict(name=name, uses=list(dict.fromkeys(host["uses"]))))
+            elif days >= 7:
+                disk = row.get("disk") or next((j.get("disk") for j in reversed(self.jobs) if j["kind"] == "build"
+                                                and j["vmid"] == vmid and j["name"] == name and row["built"]), None)
+                rows.append(dict(row, days=days, last=stamp, disk=disk, kept=vmid + ":" + name in kept))
+        if job and any(r["vmid"] == job["vmid"] and r["on"] for r in now["hosts"]):
+            raise Refused(job["name"] + " is on again, so it was left alone.")
+        return dict(hosts=sorted(rows, key=lambda r: (not r["built"], -r["days"])), used=used)
+
+    def take(self, body, old=False):
+        token = body.get("confirm")
+        key = next((k for k in self.held if secrets.compare_digest(k, token)), None) if isinstance(token, str) and token.isascii() else None
+        plan = self.held.pop(key, None)
+        if not plan or plan["vmid"] != body.get("vmid") or plan["old"] != old or time.monotonic() >= plan["until"]:
+            raise Refused("Check again what will be removed.")
+        return plan
+
+    def clear_old(self, body, field):
+        items = body.get("hosts")
+        if not isinstance(items, list) or not 1 <= len(items) <= 5 or not all(isinstance(i, dict) for i in items):
+            raise Refused("Choose one to five hosts.")
+        plans = [self.take(item, True) for item in items]
+        rows = {r["vmid"]: r for r in self.old()["hosts"] if r["built"] and not r["kept"]}
+        batch = []
+        for plan in plans:
+            row = rows.pop(plan["vmid"], None)
+            if not row or row["name"] != plan["name"]:
+                raise Refused("The list changed. Check again which hosts are unused.")
+            fresh = self.preview(row["vmid"], row, True)
+            if fresh["code"] != plan["code"]:
+                raise Refused("What would be removed has changed. Check your hosts again.")
+            batch.append(dict(kind="remove", old=True, name=row["name"], vmid=row["vmid"], services=fresh["services"], plan=plan["code"]))
+        if any(time.monotonic() >= plan["until"] for plan in plans):
+            raise Refused("Check again what will be removed.")
+        return dict(ids=self.enqueue(batch))
+
     def remove(self, body, field):
         """First what goes. Then, with the one-use answer that came with it, the removal."""
-        vmid, held = body.get("vmid"), self.held
+        vmid = body.get("vmid")
+        old = body.get("old") is True
         if "confirm" in body:
-            self.held = None
-            token = body["confirm"]
-            if not (held and isinstance(token, str) and token.isascii() and secrets.compare_digest(token, held[0])
-                    and held[1] == vmid and time.monotonic() < held[3]):
-                raise Refused("Check again what will be removed.")
-            return self.add(kind="remove", name=held[2], vmid=vmid, plan=held[4], services=[])
+            held = self.take(body)
+            return self.add(kind="remove", name=held["name"], vmid=vmid, plan=held["code"], services=held["services"])
         row = self.mine(vmid)
+        if old and row["name"] != body.get("name"):
+            raise Refused("That host changed. Look at your hosts again.")
+        preview = self.preview(vmid, row, old)
+        if preview.get("gone"):
+            return preview
+        confirm = secrets.token_urlsafe(18)
+        self.held = {k: v for k, v in self.held.items() if v["vmid"] != vmid and v["until"] > time.monotonic()}
+        services = preview["services"]
+        self.held[confirm] = dict(vmid=vmid, name=preview["portal"] or row["name"], code=preview.pop("code"),
+                                  until=time.monotonic() + 300, services=services, old=old)
+        return dict(preview, confirm=confirm, services=[SERVICES.get(s, s) for s in services])
+
+    def preview(self, vmid, row, old):
         name = row["name"]
         code, output = self.run(["teardown", vmid, "--dry-run"])
         if not code and "Nothing to tear down" in output:
+            if old:
+                raise Refused("That host is gone. Look at your hosts again.")
             with self.lock:
                 self.jobs = [j for j in self.jobs if j["vmid"] != vmid]
                 (self.pending / (vmid + ".json")).unlink(missing_ok=True)
@@ -570,14 +727,15 @@ class Hosts:
             return dict(gone=True, name=name)
         if code:
             raise Refused(explain(output, "Proxblox could not check what would be removed. Nothing was removed."))
-        machine = re.search(r'^  Proxmox   VM \d+  "(.*?)"  (.*)$', output, re.M)
+        machine = re.search(r'^  Proxmox   VM %s  "(.*?)"  (.*)$' % vmid, output, re.M)
         portal = re.search(r'^  Portal    host "(.*?)"', output, re.M)
         plan = re.search(r"^  Code      (\w+)$", output, re.M)
         services = re.findall(r'bloxone_infra_service\.svc\["[A-Za-z0-9._-]+-([a-z0-9_]+)"\]', output)
-        confirm = secrets.token_urlsafe(18)
-        self.held = confirm, vmid, portal[1] if portal else name, time.monotonic() + 300, plan[1]
-        return dict(name=name, confirm=confirm, machine=bool(machine and machine[1] != "<gone>"), on="running" in machine[2] if machine else False,
-                    portal=portal[1] if portal else "", services=[text for s, text in SERVICES.items() if s in services] + [s for s in services if s not in SERVICES], dhcp="dhcp" in services)
+        if not plan or old and (not machine or machine[1] != name or machine[2] != "stopped" or not portal or portal[1] != name):
+            raise Refused("That host changed. Look at your hosts again.")
+        return dict(name=name, code=plan[1], machine=bool(machine and machine[1] != "<gone>"), on="running" in machine[2] if machine else False,
+                    portal=portal[1] if portal else "", services=[s for s in SERVICES if s in services] + [s for s in services if s not in SERVICES],
+                    dhcp="dhcp" in services)
 
     def again(self, body, field):
         job = self.job(body)
@@ -732,7 +890,29 @@ class Hosts:
         (self.pending / (job["vmid"] + ".json")).unlink(missing_ok=True)      # it joined long ago: nothing to wait for
 
     def do_remove(self, job):
-        code, output = self.script(job, ["teardown", job["vmid"], "--confirm=" + job["name"], "--plan=" + job["plan"]])
+        # A removal that already began goes on where it stopped. Its record is written before the first thing goes.
+        if not job.get("old") or (self.root / "teardown" / (job["vmid"] + ".json")).exists():
+            return self.teardown(job)
+        # The same lock as portal.lock: no demo or change here can take the host during the last check.
+        folder = self.root / "runs"
+        folder.mkdir(exist_ok=True)
+        with (folder / ".lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise Failed("A demo or change may be using this host. Check again when it finishes.")
+            try:
+                rows = self.old(job=job)["hosts"]
+            except (Refused, OSError) as error:
+                raise Failed(str(error) if isinstance(error, Refused) else "Could not check the host. Try again.")
+            if not any(r["vmid"] == job["vmid"] and r["name"] == job["name"] and r["built"] and not r["kept"] for r in rows):
+                raise Failed(job["name"] + " could no longer be confirmed unused, so it was left alone.")
+            self.teardown(job, NIOSX_ONLY_OFF="1")
+
+    def teardown(self, job, **env):
+        code, output = self.script(job, ["teardown", job["vmid"], "--confirm=" + job["name"], "--plan=" + job["plan"]], **env)
+        if "machine is no longer stopped" in output:
+            raise Failed(job["name"] + " could not be confirmed off, so it was left alone.")
         if code or ("DONE." not in output and "Nothing to tear down" not in output):
             raise Failed(explain(output, "The removal stopped part way. Try again: it goes on where it stopped."))
         (self.pending / (job["vmid"] + ".json")).unlink(missing_ok=True)

@@ -185,4 +185,21 @@ td .actions { justify-content: end }
 .office-list b, .office-list .soft { display: block }
 @media (max-width: 900px) {
     .office-list li { grid-template-columns: 1fr }
+/* Clear old hosts */
+main > .old { margin-top: 12px }
+.old table, .old details { margin-top: 20px }
+.old td:first-child { width: 36px; padding-right: 8px }
+.old .check { width: 44px; margin: -10px -16px -10px 0 }
+.old td { vertical-align: top }
+.old td .soft { display: block }
+.old td .quiet { margin-block: -10px; background: none }
+.old > .actions { margin-top: 24px; row-gap: 12px }
+.old .primary { min-height: 48px }
+.old .primary:enabled { background: var(--red) }
+.old .primary:enabled:hover { background: #78220e }
+@media (max-width: 900px) {
+    .old tr { position: relative; padding-left: 34px }
+    .old td:first-child { position: absolute; left: 0; top: 14px }
+    .old td .actions { row-gap: 12px }
+    .old tr:last-child { padding-bottom: 0 }
 }

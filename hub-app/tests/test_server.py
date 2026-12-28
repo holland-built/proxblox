@@ -544,8 +544,108 @@ class PracticeHosts(unittest.TestCase):
     def names(self):
         return {h["name"]: h for h in self.request("/api/host-list")["hosts"]}
 
+    def old_plan(self, vmid):
+        plan = self.request("host-remove", dict(vmid=vmid, name="alex-" + vmid, old=True))
+        return dict(vmid=vmid, confirm=plan["confirm"])
+
+    def test_old_hosts(self):
+        def rows():
+            return self.request("host-old", {})["hosts"]
+        self.assertEqual([(r["vmid"], r["days"], r["built"]) for r in rows()],
+                         [("253", 105, True), ("249", 61, True), ("207", 105, False)])
+        self.assertEqual(self.request("host-old", {})["used"], [dict(name="alex-208", uses=["network 203.0.113.0/26"])])
+        self.request("host-keep", dict(vmid="207", name="alex-207", keep=True))
+        self.assertTrue(rows()[-1]["kept"])
+        self.request("host-keep", dict(vmid="207", name="alex-207", keep=False))
+        self.request("host-keep", dict(vmid="207", name="alex-other", keep=True))
+        self.assertFalse(rows()[-1]["kept"])
+        runs = self.http.hosts.root / "runs"
+        runs.mkdir(exist_ok=True)
+        path = runs / "open.json"
+        path.write_text(json.dumps(dict(status="built", server="alex-253")))
+        self.assertEqual([r["vmid"] for r in rows()], ["249", "207"])
+        path.write_text("{")
+        self.request("host-old", {}, 400)
+
+    def test_old_limits(self):
+        hosts = self.http.hosts
+        rows = self.names()
+        now = time.time()
+        def seen(days):
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - days * 86400))
+        uses = {name: dict(uses=[], disconnected_at=seen(7)) for name in rows}
+        rows["alex-253"]["state"] = "online"      # Proxmox still says off
+        rows["alex-253"].pop("disk")
+        rows["alex-208"]["gone"] = True
+        uses["alex-249"]["disconnected_at"] = seen(6)
+        uses["alex-207"]["disconnected_at"] = None
+        listing = dict(hosts=list(rows.values()), next="255", problem="")
+        with patch.object(hosts, "usage", return_value=uses), patch.object(hosts, "list", return_value=listing):
+            row, = hosts.old()["hosts"]
+            self.assertEqual((row["vmid"], row["days"], row["disk"]), ("253", 7, None))
+            with patch.object(hosts, "active", return_value=[dict(vmid="253", name=row["name"])]):
+                self.assertEqual(hosts.old()["hosts"], [])
+            listing["problem"] = "Check Proxmox."
+            self.request("host-old", {}, 400)
+        for items in ([], [{}] * 6):
+            self.request("host-clear", dict(hosts=items), 400)
+        self.assertFalse(hosts.jobs)
+
+    def test_old_changed_before_press(self):
+        first, second = self.old_plan("253"), self.old_plan("249")
+        self.request("host-keep", dict(vmid="249", name="alex-249", keep=True))
+        self.request("host-clear", dict(hosts=[first, second]), 400)
+        self.assertFalse(self.http.hosts.jobs)
+
+    def test_old_batch(self):
+        first, second = self.old_plan("253"), self.old_plan("249")
+        self.http.hosts.held[second["confirm"]]["until"] = time.monotonic() - 1
+        self.request("host-clear", dict(hosts=[first, second]), 400)
+        self.assertFalse(self.http.hosts.jobs)
+        self.request("host-remove", self.old_plan("253"), 400)
+        batch = dict(hosts=[self.old_plan("253"), self.old_plan("249")])
+        self.assertEqual(len(self.request("host-clear", batch)["ids"]), 2)
+        self.request("host-clear", batch, 400)
+        self.assertEqual(self.wait("done", "failed")["state"], "done", self.http.hosts.jobs)
+        self.assertEqual([j["state"] for j in self.http.hosts.jobs], ["done", "done"])
+        self.assertEqual([j["services"] for j in self.http.hosts.jobs], [["dns", "dhcp"], ["dns"]])
+        self.assertEqual(set(self.names()), {"alex-254", "alex-251", "alex-207", "alex-208"})
+
+    def test_old_goes_on_where_it_stopped(self):
+        """Once the first thing is gone, the rest can go too, although the host is not in the list any more."""
+        hosts = self.http.hosts
+        folder = hosts.root / "teardown"
+        folder.mkdir(exist_ok=True)
+        (folder / "253.json").write_text("{}")
+        job = dict(old=True, vmid="253", name="alex-253")
+        with patch.object(hosts, "old", side_effect=AssertionError), patch.object(hosts, "teardown") as teardown:
+            hosts.do_remove(job)
+        teardown.assert_called_once_with(job)
+
+    def test_old_changed_while_waiting(self):
+        hosts = self.http.hosts
+        start, resume = threading.Event(), threading.Event()
+        remove = hosts.do_remove
+        def hold(job):
+            start.set()
+            resume.wait(10)
+            remove(job)
+        with patch.object(hosts, "do_remove", hold):
+            self.request("host-clear", dict(hosts=[self.old_plan("253"), self.old_plan("249")]))
+            self.assertTrue(start.wait(5))
+            path = hosts.root / "machines.json"
+            data = json.loads(path.read_text())
+            next(m for m in data["machines"] if m["id"] == 253)["status"] = "running"
+            path.write_text(json.dumps(data))
+            (hosts.root / "portal.json").write_text(json.dumps({"ipam/subnet/new": dict(dhcp_host="dhcp/host/1249", address="203.0.113.64", cidr=26)}))
+            resume.set()
+            self.assertEqual(self.wait("failed", "done")["state"], "failed")
+        self.assertIn("is on again", hosts.jobs[0]["text"])
+        self.assertIn("left alone", hosts.jobs[1]["text"])
+        self.assertEqual(len(self.names()), 6)
+
     def test_whole_life(self):
-        self.assertEqual(list(self.names()), ["alex-254", "alex-253", "alex-251"])
+        self.assertEqual(list(self.names()), ["alex-254", "alex-253", "alex-251", "alex-249", "alex-208", "alex-207"])
         self.assertEqual(len(self.request("/api/hosts")["services"]), 10)
         self.request("host-build", dict(services=["discovery"]))
         self.request("host-build", dict(services=["ntp", "dns"], name="alex-branch"))
@@ -621,6 +721,17 @@ class PracticeHosts(unittest.TestCase):
                 self.http.hosts.do_build(done)
         path.write_text(json.dumps(runs[0]))
         Practice.undo(self, dict(job="office", run=runs[0]["run"]))
+
+    def test_office_waits_for_a_new_host(self):
+        hosts, job = self.http.hosts, dict(kind="build", id="x")
+        not_yet = server.hosts.Failed("alex-255 is not online. Pick another host.")
+        with patch.object(hosts, "office_command", side_effect=[not_yet, dict(check="c")]) as ask:
+            self.assertEqual(hosts.office_plan(job), dict(check="c"))
+            self.assertEqual(ask.call_count, 2)
+        for kind, text in (("office", "alex-255 is not online."), ("build", "That DNS zone is taken.")):      # waiting would not help
+            with patch.object(hosts, "office_command", side_effect=server.hosts.Failed(text)) as ask:
+                self.assertRaises(server.hosts.Failed, hosts.office_plan, dict(job, kind=kind))
+                self.assertEqual(ask.call_count, 1)
 
     def test_office_try_again(self):
         self.request("host-office", dict(self.office, zone="example.com"))
@@ -733,7 +844,7 @@ class Practice(unittest.TestCase):
     def test_move(self):
         self.request("owner", dict(owner="alex"))
         names = [line for line in self.names_of() if "name" in line]
-        self.assertEqual({n["name"]: n["target"] for n in names}, {"old-pair": True, "alex-253": True, "alex-254": True, "branch-dhcp": True,
+        self.assertEqual({n["name"]: n["target"] for n in names}, {"old-pair": True, "alex-207": True, "alex-208": True, "alex-253": True, "alex-254": True, "branch-dhcp": True,
                                                                    "grid-member": False, "old-dhcp-1": False, "old-dhcp-2": False})
         ids = {n["name"]: n["id"] for n in names}
         fields = dict(job="move", **{"from": ids["old-pair"], "to": ids["alex-254"]})
@@ -937,7 +1048,7 @@ class Practice(unittest.TestCase):
         self.request("owner", dict(owner="alex"))
         self.assertTrue(self.request("servers", {})["ok"])
         servers = self.lines[:-1]
-        self.assertEqual(len(servers), 3)
+        self.assertEqual(len(servers), 6)
         self.assertTrue(all(h["server"].startswith("alex-") for h in servers))
         self.assertTrue(any(h["state"] == "offline" for h in servers))
         self.assertTrue(any(not h["dns"] for h in servers))

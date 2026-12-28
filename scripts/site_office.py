@@ -143,6 +143,8 @@ def apply(api, c):
                 raise Stop("Could not confirm %s. Look in Undo." % text)
             obj = run["made"][-1]
             found = held(obj, oid, api.TAG)
+            if found and "fqdn" in found:
+                found["fqdn"] = found["fqdn"].rstrip(".")         # the Portal adds a dot to a zone's name
             if not found or found.get("id") != oid or found.get("disabled") or any(found.get(k) != v for k, v in body.items()):
                 raise Stop("The Portal did not confirm %s as planned. Look in Undo before trying again." % text)
             obj["verified"] = True

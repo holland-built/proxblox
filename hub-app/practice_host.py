@@ -14,8 +14,12 @@ def owner():
     return re.search(r"^OWNER=(.*)$", CONFIG.read_text(), re.M).group(1)
 
 
+def host_id(number):
+    return str(number - 250 if number > 250 else number + 1000)
+
+
 def machine(number, name, services, status="running", **more):
-    return dict(dict(id=number, name=name, mac="02:00:5e:00:53:%02x" % (number % 256), ip="192.0.2.%d" % (number - 220),
+    return dict(dict(id=number, name=name, mac="02:00:5e:00:53:%02x" % (number % 256), ip="192.0.2.%d" % (number - 220 if number > 220 else number),
                      status=status, services=services, disk=True, seed=True, portal=name, started=0,
                      build=hashlib.md5(name.encode()).hexdigest()), **more)
 
@@ -25,7 +29,9 @@ def load():
         return json.loads(STORE.read_text())
     me = owner()
     return dict(last=254, machines=[machine(251, me + "-251", ["dns"], build=""), machine(253, me + "-253", ["dns", "dhcp"], "stopped"),
-                                    machine(254, me + "-254", ["dhcp"])])
+                                    machine(254, me + "-254", ["dhcp"]), machine(249, me + "-249", ["dns"], "stopped"),
+                                    machine(207, me + "-207", ["dns", "dhcp"], "stopped", build=""),
+                                    machine(208, me + "-208", ["dhcp"], "stopped")])
 
 
 def save(state):
@@ -60,7 +66,9 @@ def hosts():
     for m in load()["machines"]:
         name = in_portal(m)
         if name:
-            yield dict(id=str(m["id"] - 250), legacy_id=str(m["id"] - 250), display_name=name, ip_address=m["ip"], mac_address=m["mac"],
+            days = 61 if m["id"] == 249 else 105
+            last = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400)) if m["status"] == "stopped" else None
+            yield dict(id=host_id(m["id"]), legacy_id=host_id(m["id"]), disconnected_at=last, display_name=name, ip_address=m["ip"], mac_address=m["mac"],
                        composite_status="online" if m["status"] == "running" else "offline",
                        pool=dict(pool_id="p%d" % m["id"]), services=m["services"])
 
@@ -96,7 +104,7 @@ def ssh(args):
         print(state["last"])
     elif "qemu-server" in text:
         for m in machines:
-            print("  %-6s %-22s %-18s %s build:%s" % (m["id"], m["name"], m["mac"], m["status"], m["build"]))
+            print("  %-6s %-22s %-18s %s disk:64 build:%s" % (m["id"], m["name"], m["mac"], m["status"], m["build"]))
         print("  next VMID: %d" % (state["last"] + 1))
     elif "niosx probe" in text:
         print("OK ready to build")
@@ -168,7 +176,7 @@ def curl(args):
                              for h in hosts() for s in h["services"]])
     elif "/hosts/" in url:
         state = load()
-        m = next((m for m in state["machines"] if str(m["id"] - 250) == url.rpartition("/")[2]), None)
+        m = next((m for m in state["machines"] if host_id(m["id"]) == url.rpartition("/")[2]), None)
         if not m:
             code = 404
         else:

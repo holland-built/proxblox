@@ -26,6 +26,7 @@ objects = json.loads(STORE.read_text()) if STORE.exists() else {
 OFFICES, PAIR, BRANCH = "ipam/ip_space/offices", "dhcp/ha_group/old", "dhcp/host/903"
 for key, value in {
     OFFICES: dict(name="offices"),
+    "ipam/subnet/in-use": dict(space=OFFICES, address="203.0.113.0", cidr=26, name="in-use", dhcp_host="dhcp/host/1208"),
     "dhcp/host/901": dict(name="old-dhcp-1", type="bloxone_ddi", ip_space=OFFICES),
     "dhcp/host/902": dict(name="old-dhcp-2", type="bloxone_ddi", ip_space=OFFICES),
     BRANCH: dict(name="branch-dhcp", type="bloxone_ddi", ip_space=OFFICES),
