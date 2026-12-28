@@ -634,6 +634,20 @@ class PracticeHosts(unittest.TestCase):
                     else:
                         self.assertRaises(server.hosts.Failed, hosts.do_remove, job)
                         teardown.assert_not_called()
+            teardown.reset_mock()
+            (folder / "253.json").write_text(json.dumps(dict(csp_id="h1")))
+            for answer, goes in (("", False), ('{"error": []}', False), ('{"results": [{"display_name": "alex-new"}]}', False), ("{}", True),
+                                 ('{"results": [{"display_name": "alex-253"}]}', True)):
+                teardown.reset_mock()
+                with patch.object(hosts, "list", return_value=off), patch.object(hosts, "usage", return_value={}), \
+                        patch.object(hosts.hub, "ask", return_value=answer), \
+                        patch.object(hosts.hub, "practice", False):
+                    if goes:
+                        hosts.do_remove(job)
+                    else:
+                        self.assertRaises(server.hosts.Failed, hosts.do_remove, job)
+                self.assertEqual(teardown.called, goes, answer)
+            teardown.reset_mock()
             self.request("host-keep", dict(vmid="253", name="alex-253", keep=True))
             with patch.object(hosts, "list", return_value=off), patch.object(hosts, "usage", return_value={}):
                 self.assertRaises(server.hosts.Failed, hosts.do_remove, job)
@@ -774,7 +788,9 @@ class PracticeHosts(unittest.TestCase):
         Practice.undo(self, dict(job="office", run=run["run"]))
         self.assertFalse(look()["recorded"])
         new = dict(self.office, request="cd" * 12, server=look()["name"], name="East", zone="east.example.com", replaces=job["id"])
+        self.request("host-office", dict(new, server="alex-251"), 400)      # refused: the first one can still be corrected
         self.request("host-office", new)
+        self.request("host-office", dict(new, request="ef" * 12, zone="west.example.com", network="203.0.113.0/24"), 400)
         self.assertEqual(self.wait("done", "failed")["state"], "done")
         self.assertEqual([j["office"]["name"] for j in self.request("/api/hosts")["jobs"]], ["East"])
         self.assertEqual(self.request("/api/host-list")["next"], "256")

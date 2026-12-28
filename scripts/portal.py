@@ -412,7 +412,11 @@ def finish(parse, commands, writes, busy):
     except (Exception, KeyboardInterrupt) as e:
         say("check", "fail", words(e))
         code = 2 if isinstance(e, Usage) else 1
+        lost = FINAL.get("unconfirmed")
         FINAL.clear()
+        if lost:
+            FINAL["unconfirmed"] = lost
     if JSON_OUT:
-        print(json.dumps(dict({"done": True, "ok": ok, "run": run}, **(FINAL if ok or "ready" in FINAL else {}))))
+        more = FINAL if ok or "ready" in FINAL else {k: v for k, v in FINAL.items() if k == "unconfirmed"}
+        print(json.dumps(dict({"done": True, "ok": ok, "run": run}, **more)))
     sys.exit(0 if ok else code)

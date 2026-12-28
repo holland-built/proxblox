@@ -3,6 +3,7 @@ import base64, fcntl, hashlib, ipaddress, json, os, re, secrets, shutil, signal,
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 APP = Path(__file__).resolve().parent
 ROOT = APP.parent
@@ -81,7 +82,7 @@ class Hosts:
         self.lock, self.listing, self.running = threading.RLock(), threading.Lock(), threading.Lock()
         self.wake, self.closed, self.processes, self.held, self.last = threading.Event(), False, set(), {}, None
         self.kept = root / "kept.json"
-        self.offered = None
+        self.offered, self.replacing = None, set()
         self.private = Path(tempfile.mkdtemp(prefix="proxblox-"))
         self.terraform.mkdir(exist_ok=True)
         for source in [*(ROOT / "terraform").glob("*.tf"), ROOT / "terraform" / ".terraform.lock.hcl"]:
@@ -463,22 +464,31 @@ class Hosts:
         if any(j.get("office", {}).get("zone", "").lower() == office["zone"].lower() for j in self.active()):
             raise Refused("That office is being built already. Check Hosts.", "zone")
         if not server:
-            return self.replace(body, self.build(dict(request=request, shown=body.get("shown", ""), services=["dns", "dhcp"]), field, office=office))
+            return self.replace(body, lambda: self.build(dict(request=request, shown=body.get("shown", ""), services=["dns", "dhcp"]), field, office=office))
         now = self.list()
         rows = [h for h in now["hosts"] if h["name"] == server]
         if (now["problem"] or len(rows) != 1 or not rows[0]["on"] or rows[0]["state"] != "online"
                 or not {"dns", "dhcp"}.issubset(rows[0]["services"])):
             raise Refused(now["problem"] or "Pick a host that is on and runs DNS and DHCP.", "server")
-        return self.replace(body, self.add(kind="office", office=office, name=server, vmid=rows[0]["vmid"], request=request, host_ready=True, services=[]))
+        return self.replace(body, lambda: self.add(kind="office", office=office, name=server, vmid=rows[0]["vmid"], request=request, host_ready=True, services=[]))
 
-    def replace(self, body, new):
-        """A corrected office takes the place of the one that failed, unless something of that one is still there."""
+    def replace(self, body, add):
+        """A corrected office takes the place of the one that failed. Once: a second correction of it is refused."""
+        if not body.get("replaces"):
+            return add()
         with self.lock:
-            old = next((j for j in self.jobs if j["id"] == body.get("replaces") and j.get("office") and j["state"] == "failed"), None)
-            if old and (old.get("host_ready") or not old["vmid"]) and not self.office_records(old):
-                self.jobs.remove(old)
+            old = next((j for j in self.jobs if j["id"] == body["replaces"] and j.get("office") and j["state"] == "failed"), None)
+            if not old or old["id"] in self.replacing or old["vmid"] and not old.get("host_ready") or self.office_records(old):
+                raise Refused("That office was corrected, tried again or partly made already. Look at Hosts.")
+            self.replacing.add(old["id"])
+        try:
+            new = add()
+            with self.lock:
+                self.jobs = [j for j in self.jobs if j is not old]
                 self.save()
-        return new
+            return new
+        finally:
+            self.replacing.discard(old["id"])
 
     @contextmanager
     def office_lock(self):
@@ -757,7 +767,7 @@ class Hosts:
             self.check_free(job["name"], job)
         with self.lock:
             job = self.job(body)
-            if job["state"] != "failed":
+            if job["state"] != "failed" or job["id"] in self.replacing:
                 raise Refused("That job is not stopped.")
             self.room()
             if job["times"] and not job.get("built"):
@@ -909,6 +919,14 @@ class Hosts:
             raise Refused(now["problem"] or "Could not read all your machines. Check Proxmox and try again.")
         if any(r["vmid"] == job["vmid"] and r["on"] for r in now["hosts"]):
             raise Refused(job["name"] + " is on again, so it was left alone.")
+        if not self.hub.practice:
+            # Renamed in the Portal, its use is not in the list under this name. Its id was written down when the removal began.
+            begun = json.loads((self.root / "teardown" / (job["vmid"] + ".json")).read_text()).get("csp_id")
+            found = json.loads(self.hub.ask("/api/infra/v1/detail_hosts?_filter=" + quote('id=="%s"' % begun)) or "null") if begun else {}
+            if not isinstance(found, dict) or found and not isinstance(found.get("results"), list):
+                raise Refused("The Portal did not answer. Try again in a minute.")
+            if any(h.get("display_name") != job["name"] for h in found.get("results", [])):
+                raise Refused(job["name"] + " has another name in the Portal by now, so it was left alone.")
         if job["vmid"] + ":" + job["name"] in self.kept_hosts() or self.usage().get(job["name"], {}).get("uses", []) != []:
             raise Refused(job["name"] + " is kept or in use by now, so it was left alone.")
         return True
@@ -927,7 +945,7 @@ class Hosts:
             try:
                 began = (self.root / "teardown" / (job["vmid"] + ".json")).exists() and self.still_unused(job)
                 rows = [] if began else self.old(job=job)["hosts"]
-            except (Refused, OSError) as error:
+            except (Refused, OSError, ValueError) as error:
                 raise Failed(str(error) if isinstance(error, Refused) else "Could not check the host. Try again.")
             if not began and not any(r["vmid"] == job["vmid"] and r["name"] == job["name"] and r["built"] and not r["kept"] for r in rows):
                 raise Failed(job["name"] + " could no longer be confirmed unused, so it was left alone.")
@@ -935,6 +953,9 @@ class Hosts:
 
     def teardown(self, job, **env):
         code, output = self.script(job, ["teardown", job["vmid"], "--confirm=" + job["name"], "--plan=" + job["plan"]], **env)
+        if "no longer stopped after its services went" in output:
+            raise Failed(job["name"] + " was turned on while it was being removed. It is still there, without its services. Turn it off and try again, "
+                                       "or start its services in the Portal.")
         if "machine is no longer stopped" in output:
             raise Failed(job["name"] + " could not be confirmed off, so it was left alone.")
         if code or ("DONE." not in output and "Nothing to tear down" not in output):

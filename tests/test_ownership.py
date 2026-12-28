@@ -83,8 +83,14 @@ class Ownership(unittest.TestCase):
         self.run_it("teardown", "201", "--confirm=tester-201", code=3, NIOSX_ONLY_OFF="1")
         self.assertEqual(self.world(), world)
         self.change(lambda w: w["vms"]["201"].update(status="stopped"))
+        world = self.world()
+        self.before("tofu-show", 'world["vms"]["201"]["status"] = "running"')
+        self.run_it("teardown", "201", "--confirm=tester-201", code=3, NIOSX_ONLY_OFF="1")
+        world["vms"]["201"]["status"] = "running"
+        self.assertEqual(self.world(), world)           # its services too
+        self.change(lambda w: w["vms"]["201"].update(status="stopped"))
         self.before("tofu-apply", 'world["vms"]["201"]["status"] = "running"')
-        self.assertIn("no longer stopped", self.run_it("teardown", "201", "--confirm=tester-201", code=3, NIOSX_ONLY_OFF="1"))
+        self.assertIn("no longer stopped after its services went", self.run_it("teardown", "201", "--confirm=tester-201", code=3, NIOSX_ONLY_OFF="1"))
         self.assertEqual((self.world()["vms"]["201"]["status"], len(self.world()["hosts"])), ("running", 1))
         self.change(lambda w: w["vms"]["201"].update(status="stopped"))
         self.run_it("teardown", "201", "--confirm=tester-201", NIOSX_ONLY_OFF="1")

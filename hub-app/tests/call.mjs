@@ -480,6 +480,21 @@ export async function wholeOffice({page, see, check, go, fill, heading, press, i
     await see('Already on, runs DNS and DHCP')
     await check()
     await go('Undo')
+    let asked
+    await page.route('**/api/clear', route => {
+        const again = (asked = route.request().postDataJSON()).forget
+        route.fulfill({contentType: 'application/x-ndjson', body: (again ? ['{"step":"office","state":"skip","text":"Would drop DHCP range from the record."}', '{"done":true,"ok":true,"confirm":"x"}'] :
+            ['{"step":"office","state":"fail","text":"DHCP range may be left in the Portal."}',
+                JSON.stringify({done: true, ok: false, unconfirmed: [{text: 'DHCP range', mark: asked.run + '-2'}]})]).join('\n') + '\n'})
+    })
+    await press('Undo: Dallas')
+    await see('If you checked in the Portal that DHCP range was never made, this removes only its entry from the list.')
+    await check()
+    await press('It was never made: DHCP range')
+    await heading('Check the entry')
+    assert.deepEqual([asked.job, asked.forget], ['office', asked.run + '-2'])
+    await page.unroute('**/api/clear')
+    await go('Undo')
     await press('Undo: Dallas')
     await see('7 things will be removed.')
     await press('Undo')

@@ -185,6 +185,7 @@ async function lines(path, body = {}) {
 
 // The command line names its own commands. Here there are buttons.
 const human = text => text.replace(/ Run clear again later\. Only if.*$/s, ' Try Undo again later.')
+    .replace(/ Only if you know it never landed.*$/s, '')
     .replace(/run clear again\.$/, 'undo it again.').replace(/Run clear again in/, 'Undo it again in').replace(/ Run plan again\.$/, ' See the plan again.')
     .replace(/^These --subnet values are not on that source: (.*?)\. .*$/, 'Not on the server you move from: $1.')
     .replace(/ Say which with --space\./, ' Proxblox cannot tell which one you mean.').replace(/Choose fewer with --subnet.*$/, 'Name fewer under “Only these networks”.')
@@ -1098,12 +1099,14 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
             error.field ||= 'text'
         }
         const [lost] = error.unconfirmed || []
-        if (!lost || !clearing || fields.job === 'end') throw error
+        // Undoing a demo also undoes what belongs to it, so ask which of them this one is from.
+        const from = lost && made.find(row => lost.mark === row.run || lost.mark.startsWith(row.run + '-'))
+        if (!from || !clearing) throw error
         // Without this, one lost answer would keep the rest from ever being undone.
         screen(title)
         main.append(element('p', error.message, 'bad'),
             element('p', 'If you checked in the Portal that ' + lost.text + ' was never made, this removes only its entry from the list.'),
-            group('actions', button('It was never made', () => review({...fields, forget: lost.mark}, {title: 'Check the entry', action: 'It was never made', path,
+            group('actions', button('It was never made', () => review({job: from.job, run: from.run, forget: lost.mark}, {title: 'Check the entry', action: 'It was never made', path,
                 done: () => go('undo', element('p', 'The entry is gone. You can undo the rest now.', 'ok'))}), '', lost.text), link('Back to Undo', 'undo')))
         return
     }

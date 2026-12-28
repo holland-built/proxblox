@@ -1,5 +1,5 @@
 """The office job against the pretend Portal."""
-import json
+import json, os
 import sys
 from ipaddress import IPv4Network
 
@@ -95,6 +95,25 @@ def _(ws):
     seed(ws, LIVE)
     run = build(ws, STUB_PORTAL_FAIL="lost POST /api/ddi/v1/ipam/range")
     same(record(ws)["status"], "partial", "status")
+    same(niosx(ws, "office", "clear", "--run", run)[0], 0, "undo")
+    same(portal(ws), LIVE, "left alone")
+
+
+@test("a create that never landed: Undo names it, and once it is forgotten the rest goes")
+def _(ws):
+    seed(ws, LIVE)
+    run = build(ws, STUB_PORTAL_FAIL="vanish POST /api/ddi/v1/ipam/range")
+    entry = next(o for o in record(ws)["made"] if o["kind"] == "ipam/range")
+    if entry["id"]:         # the pretend Portal answered with an id nothing has: the same as no answer, for the record
+        data = record(ws)
+        next(o for o in data["made"] if o["mark"] == entry["mark"])["id"] = ""
+        with open(os.path.join(ws.dir, "runs", run + ".json"), "w") as f:
+            json.dump(data, f)
+    rc, out = niosx(ws, "office", "clear", "--run", run, "--dry-run", "--json")
+    last = json.loads(out.splitlines()[-1])
+    assert rc and not last["ok"], out
+    same(last["unconfirmed"], [dict(text=entry["text"], mark=entry["mark"])], "named")
+    same(niosx(ws, "office", "clear", "--run", run, "--forget", entry["mark"])[0], 0, "forget")
     same(niosx(ws, "office", "clear", "--run", run)[0], 0, "undo")
     same(portal(ws), LIVE, "left alone")
 
