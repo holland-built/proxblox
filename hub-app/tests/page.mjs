@@ -186,6 +186,7 @@ async function mixed({page, see, press, go, fill, heading, agree, idle, open}) {
         await agree('Build demo')
         await see('Ready to show.')
     }
+    assert.deepEqual(await page.locator('header nav a').allInnerTexts(), ['Hosts', 'Offices', 'Demos', 'Changes', 'Undo'])
     // A change belongs to a demo only when the person came from it, or chose it.
     const demo = () => page.locator('select[name=call]').evaluate(node => node.selectedOptions[0].text)
     await go('Copy a zone')
@@ -197,6 +198,14 @@ async function mixed({page, see, press, go, fill, heading, agree, idle, open}) {
     await page.locator('select[name=call]').selectOption({label: 'first'})
     await idle()
     assert.deepEqual([await demo(), await to()], ['first', 'sample-254'], 'choosing a demo keeps the host')
+    const byHand = await page.locator('select[name=to]').evaluate(node => [...node.options].find(row => row.value && row.text !== 'sample-254').text)
+    await page.locator('select[name=to]').selectOption({label: byHand})
+    await page.locator('select[name=call]').selectOption({label: 'second'})
+    await idle()
+    assert.deepEqual([await demo(), await to()], ['second', byHand], 'and a host picked by hand')
+    await page.locator('select[name=call]').selectOption({label: 'first'})
+    await idle()
+    assert.equal(await to(), byHand)
     await page.reload()
     await idle()
     assert.equal(await demo(), 'first', 'the address remembers it')
@@ -215,6 +224,8 @@ async function mixed({page, see, press, go, fill, heading, agree, idle, open}) {
     assert.equal(await demo(), 'first', 'so does Back')
     await go('Changes')
     assert.equal(await demo(), 'No demo', 'the tab starts without one')
+    assert.deepEqual(await page.locator('.jobs > *').allInnerTexts(), ['DHCP', 'Move DHCP', 'DNS', 'Add a DNS name', 'Copy a zone', 'Addresses', 'Add a network',
+        'Reserve an IP', 'Add an address block', 'Change a tag on many blocks', 'More', 'Add many at once', 'Save a block or allow list'])
     await go('Add a DNS name')
     assert.equal(await demo(), 'No demo')
     assert.equal(await page.getByLabel('Zone', {exact: true}).inputValue(), '')

@@ -505,7 +505,37 @@ export async function wholeOffice({page, see, check, go, fill, heading, press, i
     assert.deepEqual([asked.job, asked.forget], ['office', asked.run + '-2'])
     await page.unroute('**/api/clear')
     await go('Undo')
+    // The office gets ready between two looks: it is listed once.
+    const answer = (path, change) => page.route('**/api/' + path, async route => {
+        const real = await route.fetch()
+        await route.fulfill({response: real, body: JSON.stringify(change(await real.json()))})
+    })
+    let looks = 0
+    await answer('hosts', body => looks++ ? body : {...body, jobs: []})
+    await go('Hosts')
+    const used = page.locator('tbody tr', {hasText: 'sample-255'}).getByRole('link', {name: 'Dallas office'})
+    await used.first().waitFor({timeout: 60000})
+    assert(looks > 1)
+    assert.equal(await used.count(), 1)
+    await page.unroute('**/api/hosts')
+    // Offices is opened afresh while the last step of another one runs. It waits for the list.
     await go('Offices')
+    let asks = 0
+    await answer('state', body => ({...body, busy: true}))
+    await answer('hosts', body => ({...body, jobs: [...body.jobs, {...body.jobs.find(job => job.office), id: 'x', state: 'running', office: {name: 'Austin'}}]}))
+    await page.route('**/api/history', route => asks++ ? route.continue() : route.fulfill({status: 409, contentType: 'application/json', body: '{"error":"A job is still running. Wait for it to finish."}'}))
+    await page.reload()
+    await see(/^Austin office is being built\./)
+    await idle()
+    assert.equal(asks, 2)
+    assert.equal(await page.locator('tbody tr').count(), 1)
+    for (const path of ['state', 'hosts', 'history']) await page.unroute('**/api/' + path)
+    // Proxmox is not needed to see an office or to undo it.
+    await answer('hosts', body => ({...body, setup: {...body.setup, ready: false}}))
+    await page.reload()
+    await see(/^Proxmox is not set up yet/)
+    await idle()
+    await page.unroute('**/api/hosts')
     await press('Undo: Dallas')
     await see('7 things will be removed.')
     await press('Undo')

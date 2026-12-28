@@ -6,8 +6,8 @@ const nav = find('nav')
 const progress = find('[role=status]')
 const problem = find('#problem')
 const kept = new Map() // What was typed on each page, so Back never loses it.
-// call: the open demo. known: the jobs that were done when made was last read.
-let serverPicked, unreadable, state, made = [], known, call = sessionStorage.getItem('call'), working, again, focusAfter, said, quietNotes = localStorage.quietNotes === '1'
+// call: the open demo. known: the jobs that were done just before made was read.
+let serverPicked, unreadable, state, made = [], known = [], call = sessionStorage.getItem('call'), working, again, focusAfter, said, quietNotes = localStorage.quietNotes === '1'
 
 // ---- small parts ----
 function element(tag, text = '', className = '') {
@@ -220,17 +220,19 @@ async function start() {
 
 async function visit() {
     const [page = '', ...rest] = location.hash.slice(2).split('/')
-    const watchingOffice = state.busy && state.owner && ['', 'hosts'].includes(page) && (await json('hosts')).jobs.some(j => j.office && underway(j))
+    const name = state.owner && Object.hasOwn(PAGES, page) ? page : state.owner ? 'hosts' : 'name'
+    const jobs = ['hosts', 'office'].includes(name) ? (await json('hosts')).jobs : []
+    known = jobs.filter(job => job.state === 'done').map(job => job.id)
+    const watchingOffice = state.busy && jobs.some(job => job.office && underway(job))
     if (watchingOffice) state.busy = false
     if (state.busy) {
         screen('A job is running')
         main.append(element('p', 'Wait for it to finish, then look again.'), button('Look again', start, ''))
         return
     }
-    const name = state.owner && Object.hasOwn(PAGES, page) ? page : state.owner ? 'hosts' : 'name'
     // The old zone is opened from Undo, from a demo or after a copy. It stays on that tab.
     if (name !== 'old-zone' || !nav.querySelector('[aria-current]')) light({old: 'hosts', proxmox: 'hosts', demo: 'demos', new: 'demos', all: 'demos', 'old-zone': 'undo'}[name] || name)
-    if (!watchingOffice) await load()
+    if (!watchingOffice || name === 'office') await load() // Hosts shows the build at once, Offices needs the list.
     await PAGES[name](...rest)
 }
 
@@ -259,7 +261,6 @@ async function load() {
     if (!state.owner) return
     const {rows, text} = await whatWasMade()
     made = rows
-    known = null
     unreadable = text
     if (text) problem.textContent = text
     if (!demosMade().some(row => row.run === call)) call = demosMade()[0]?.run
@@ -271,8 +272,11 @@ async function load() {
 
 const demosMade = () => made.filter(row => row.job === 'demo')
 // An office that got ready while the page was open is only in the list of jobs.
-const officesMade = () => [...info.jobs.filter(job => job.office && job.state === 'done' && known && !known.includes(job.id)).map(job => ({what: job.office.name, server: job.name})),
-    ...made.filter(row => row.job === 'office')]
+const officesMade = () => {
+    const rows = made.filter(row => row.job === 'office')
+    const late = info.jobs.filter(job => job.office && job.state === 'done' && !known.includes(job.id)).map(job => ({what: job.office.name, server: job.name}))
+    return [...late.filter(job => !rows.some(row => row.what === job.what && row.server === job.server)), ...rows]
+}
 const during = run => made.filter(row => row.call === run).reverse()
 
 function choose(run) {
@@ -301,7 +305,6 @@ async function hosts() {
     clearTimeout(timer)
     asked = ''
     info = await json('hosts')
-    known ||= info.jobs.filter(job => job.state === 'done').map(job => job.id)
     screen('Build a host')
     const {setup} = info
     const left = element('section', main.firstChild, 'left')
@@ -593,7 +596,7 @@ function hostRow(row) {
         acts.push(portal)
     }
     // It has a state only when the Portal knows it.
-    if (row.on && row.state && row.services.includes('dhcp') && !(job && underway(job))) acts.push(link('Move DHCP here', 'change/move//' + row.name, 'quiet', row.name))
+    if (row.on && row.state && row.services.includes('dhcp') && !(job && underway(job))) acts.push(link('Move DHCP here', changePath('move', '', row.name), 'quiet', row.name))
     if (row.vmid && row.built && !(job && underway(job))) {
         if (!row.on && !row.gone) acts.push(button('Turn on', async () => {
             await json('host-start', {vmid: row.vmid})
@@ -970,7 +973,9 @@ async function change(id = 'move', run, host) {
         const pick = control({name: 'call', label: 'For', options: [...demosMade().map(row => [row.run, row.what]), ['', 'No demo']]}, demo?.run || '')
         pick[0].className = 'for'
         pick[0].firstElementChild.onchange = event => {
-            work(() => go(changePath(id, event.target.value, host)))
+            const next = changePath(id, event.target.value)
+            if (id === 'move') kept.set(next, Object.fromEntries(new FormData(form))) // Nothing in it depends on the demo.
+            work(() => go(next))
         }
         box.append(...pick)
     }
