@@ -294,8 +294,7 @@ async function hosts() {
     }
     const form = hostForm()
     const goes = element('p', ['Goes on ', element('b', setup.address), '. ', link('Proxmox settings', 'proxmox')], 'soft goes')
-    goes.append(' · ', link('New branch office', 'office'))
-    left.append(form, goes)
+    left.append(form, goes, element('p', link('New branch office', 'office'), 'goes'))
     // The news line stays in place, so that a screen reader hears it change.
     const news = element('p', '', 'news ok')
     news.role = 'status'
@@ -614,7 +613,9 @@ async function old() {
     let rows, used
     try {
         info = await json('hosts')
-        ({hosts: rows, used} = await json('host-old', {}))
+        const found = await json('host-old', {})
+        rows = found.hosts
+        used = found.used
     } catch (error) {
         loading.replaceWith(button('Try again', old))
         throw error

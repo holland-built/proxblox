@@ -457,7 +457,7 @@ export async function wholeOffice({page, see, check, go, fill, heading, press, i
     await see('dallas.lab.example.com')
     await see('Named Dallas office')
     await check()
-    assert.equal(await page.locator('select option:disabled').count(), 3)
+    assert.equal(await page.locator('select option:disabled').count(), 6)
     await fill('Network', '203.0.113.32/27')
     await see('203.0.113.44 to .56')
     await fill('Network', '198.51.100.0/24')
@@ -476,7 +476,7 @@ export async function wholeOffice({page, see, check, go, fill, heading, press, i
     await go('New branch office')
     await heading('New branch office')
     await see('203.0.113.0/24')
-    await page.getByLabel('Host', {exact: true}).selectOption('sample-255')
+    await page.getByRole('combobox', {name: 'Host'}).selectOption('sample-255')
     await see('Already on, runs DNS and DHCP')
     await check()
     await go('Undo')
@@ -485,6 +485,9 @@ export async function wholeOffice({page, see, check, go, fill, heading, press, i
     await press('Undo')
     await see(/^Undone: Dallas office/)
     await idle()
+    await check()
+}
+
 export async function wholeOld({page, calls, go, press, tick, check, heading, see, idle, use}) {
     const slow = {timeout: 60000}
     await go('Clear old hosts')
@@ -497,7 +500,7 @@ export async function wholeOld({page, calls, go, press, tick, check, heading, se
     assert(await page.getByRole('button', {name: 'Remove hosts'}).isDisabled())
     await press('Keep it: sample-207')
     await see('Kept: 1')
-    await use(page.locator('.old summary'))
+    await use(page.getByText('Kept: 1'))
     await press('Show it here again: sample-207')
     await idle()
     await tick('Remove sample-253')

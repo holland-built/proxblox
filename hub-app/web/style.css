@@ -185,6 +185,7 @@ td .actions { justify-content: end }
 .office-list b, .office-list .soft { display: block }
 @media (max-width: 900px) {
     .office-list li { grid-template-columns: 1fr }
+}
 /* Clear old hosts */
 main > .old { margin-top: 12px }
 .old table, .old details { margin-top: 20px }
