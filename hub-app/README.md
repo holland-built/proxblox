@@ -11,7 +11,7 @@ Build a NIOS-X host on your Proxmox and join it to the Infoblox Portal. Prepare 
 
 | Menu | What it is for |
 |---|---|
-| Hosts | Build a host, watch it being built, turn it on or remove it. |
+| Hosts | Build a host, watch it being built, turn it on or remove it. From here you also open [New branch office](#new-branch-office) and [Clear old hosts](#clear-old-hosts). |
 | Demos | Your open demo and its script. What you add during the call becomes a new step in it. |
 | Make changes | Nine jobs. [Move DHCP](#move-dhcp) is the first. The others are already filled in for your demo: a DNS name, a reserved IP, a subnet with DHCP, an address block, many at once, a domain list, a zone copy, and a tag on many blocks. |
 | Undo | Everything you made that is still there, by demo. |
@@ -47,6 +47,32 @@ Then open Holland Hub again, choose **Set up Proxmox**, and fill in the address,
 | New Proxmox | If you installed Proxmox again, open **Proxmox was installed again** in the settings and enter its new fingerprint. Until then Proxblox refuses it. Hosts from before the new installation can no longer be changed here. |
 
 The first eight have been started together on one real host with 4 GB of memory. Discovery Gateway and Network Discovery use the same call and have not been started on a real host yet. Which ones start also depends on your licences.
+
+## New branch office
+
+Makes a host with its own network, DHCP and DNS in one go. Open it with the link under **Build host**.
+
+1. Type the office name. The DNS zone fills itself in, and a free-looking network is picked for you. Change either if you like.
+2. Leave **Build a new one**, or pick one of your hosts that is on and runs DNS and DHCP.
+3. **What you get** shows everything that will be made. **Build branch office** makes it. You can close the page.
+
+| Good to know | |
+|---|---|
+| Network | From /16 to /27. Of a /24, DHCP hands out .100 to .199. |
+| DNS | The zone gets three names: `router`, `printer` and `files`. |
+| IP space | A new host gets a space of its own, named after you and the office. A host that already has one keeps it. |
+| If it stops | The host is not built twice. The page says what was made and what to do. |
+| Undo | Removes the network, DHCP and DNS. The host stays until you remove it. |
+
+## Clear old hosts
+
+Lists your hosts that have been off for 7 days or more and are used by no network, DHCP range, DHCP pair, DNS zone, name server group or open demo. Open it with the link next to **Your hosts**.
+
+- Nothing is ticked for you. Tick up to five, read what goes, then choose **Remove**. It cannot be undone.
+- Every host is checked again just before it goes. One that is on again or in use by then is left alone.
+- **Keep it** takes a host off this list. It is still in **Your hosts**.
+- **Off, but still used** says what still uses a host. Take it out there in the Portal first.
+- If the Portal does not answer in full, no host is called unused.
 
 ## Move DHCP
 
