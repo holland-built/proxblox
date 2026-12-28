@@ -6,8 +6,8 @@ const nav = find('nav')
 const progress = find('[role=status]')
 const problem = find('#problem')
 const kept = new Map() // What was typed on each page, so Back never loses it.
-// call: the open demo. null until one is chosen, '' when the person chose none.
-let serverPicked, unreadable, state, made = [], call = sessionStorage.getItem('call'), working, again, focusAfter, said, quietNotes = localStorage.quietNotes === '1'
+// call: the open demo. known: the jobs that were done when made was last read.
+let serverPicked, unreadable, state, made = [], known, call = sessionStorage.getItem('call'), working, again, focusAfter, said, quietNotes = localStorage.quietNotes === '1'
 
 // ---- small parts ----
 function element(tag, text = '', className = '') {
@@ -141,7 +141,7 @@ async function request(path, body) {
     })
     if (!response.ok) {
         const result = await response.json().catch(() => ({}))
-        throw Object.assign(Error(result.error || 'Could not finish. Try again.'), {field: result.field, refused: true})
+        throw Object.assign(Error(result.error || 'Could not finish. Try again.'), {field: result.field, refused: true, status: response.status})
     }
     return response
 }
@@ -228,24 +228,41 @@ async function visit() {
         return
     }
     const name = state.owner && Object.hasOwn(PAGES, page) ? page : state.owner ? 'hosts' : 'name'
-    const tab = ['change', 'old-zone'].includes(name) ? 'change' : name === 'undo' ? 'undo' : name === 'name' ? '' : ['hosts', 'office', 'old', 'proxmox'].includes(name) ? 'hosts' : 'demos'
+    // The old zone is opened from Undo, from a demo or after a copy. It stays on that tab.
+    if (name !== 'old-zone' || !nav.querySelector('[aria-current]')) light({old: 'hosts', proxmox: 'hosts', demo: 'demos', new: 'demos', all: 'demos', 'old-zone': 'undo'}[name] || name)
+    if (!watchingOffice) await load()
+    await PAGES[name](...rest)
+}
+
+function light(tab) {
     for (const item of nav.children) {
         if (item.hash === '#/' + tab) item.setAttribute('aria-current', 'page')
         else item.removeAttribute('aria-current')
     }
-    if (!watchingOffice) await load()
-    await PAGES[name](...rest)
+}
+
+// The last step of an office takes a few seconds, and nothing else can be read in that time. Wait for it.
+async function whatWasMade() {
+    for (let tries = 20; ; tries--) {
+        try {
+            return await lines('history')
+        } catch (error) {
+            if (error.status !== 409 || !tries) throw error
+            await new Promise(resolve => setTimeout(resolve, 1000))
+        }
+    }
 }
 
 // Everything made here and not undone yet, newest first. Also feeds the pick lists.
 async function load() {
     made = []
     if (!state.owner) return
-    const {rows, text} = await lines('history')
+    const {rows, text} = await whatWasMade()
     made = rows
+    known = null
     unreadable = text
     if (text) problem.textContent = text
-    if (call !== '' && !demosMade().some(row => row.run === call)) call = demosMade()[0]?.run ?? null
+    if (!demosMade().some(row => row.run === call)) call = demosMade()[0]?.run
     for (const [id, field] of [['zones', 'zone'], ['spaces', 'space']]) {
         const names = made.map(row => row.job === 'zone' && field === 'zone' ? row.what && row.text.split(',')[0] : row[field])
         find('#' + id).replaceChildren(...[...new Set(names.filter(Boolean))].map(name => new Option('', name)))
@@ -253,7 +270,9 @@ async function load() {
 }
 
 const demosMade = () => made.filter(row => row.job === 'demo')
-const open = () => made.find(row => row.run === call)
+// An office that got ready while the page was open is only in the list of jobs.
+const officesMade = () => [...info.jobs.filter(job => job.office && job.state === 'done' && known && !known.includes(job.id)).map(job => ({what: job.office.name, server: job.name})),
+    ...made.filter(row => row.job === 'office')]
 const during = run => made.filter(row => row.call === run).reverse()
 
 function choose(run) {
@@ -282,20 +301,17 @@ async function hosts() {
     clearTimeout(timer)
     asked = ''
     info = await json('hosts')
+    known ||= info.jobs.filter(job => job.state === 'done').map(job => job.id)
     screen('Build a host')
     const {setup} = info
     const left = element('section', main.firstChild, 'left')
     left.append(element('p', 'A NIOS-X server on your Proxmox, joined to the Portal and ready to use in 10 to 15 minutes.', 'soft'))
     const layout = group('two', left)
     main.append(layout)
-    if (!setup.ready) {
-        left.append(group('note', element('p', 'Proxmox is not set up yet, so no host can be built. Demos work without it.'), ...setup.missing.map(text => element('p', text))),
-            link('Set up Proxmox', 'proxmox', 'link primary'), link('Build a demo', 'demos', 'link'))
-        return
-    }
+    if (!setup.ready) return left.append(...noProxmox(setup))
     const form = hostForm()
     const goes = element('p', ['Goes on ', element('b', setup.address), '. ', link('Proxmox settings', 'proxmox')], 'soft goes')
-    left.append(form, goes, element('p', link('New branch office', 'office'), 'goes'))
+    left.append(form, goes)
     // The news line stays in place, so that a screen reader hears it change.
     const news = element('p', '', 'news ok')
     news.role = 'status'
@@ -314,7 +330,7 @@ async function hosts() {
             if (at) news.focus()
             const done = info.jobs.filter(job => job.state === 'done' && info.now - job.ended < 120).at(-1)
             news.textContent = !done ? '' : done.kind === 'build' ? done.name + ' is ready.' + (done.text ? ' ' + done.text : '') : done.name + (done.kind === 'remove' ? ' is removed.' : ' is on.')
-            if (done?.office) news.replaceChildren(done.office.name + ' office is ready. ', link('Undo', 'undo'))
+            if (done?.office) news.replaceChildren(done.office.name + ' office is ready. ', link('See your offices', 'office'))
             if (done?.kind === 'remove') {
                 news.replaceChildren(...info.jobs.filter(job => job.kind === 'remove' && job.state === 'done' && info.now - job.ended < 120)
                     .map(job => element('span', [element('span', job.name + ' is removed.'), button('Build it again', async () => {
@@ -333,7 +349,7 @@ async function hosts() {
         const building = info.jobs.filter(job => job.kind === 'build' && job.state !== 'done' && !job.built && !job.host_ready).map(job => job.vmid)
         const found = listed.hosts.filter(row => !row.vmid || !building.includes(row.vmid))
         rows.replaceChildren(...(listed.problem ? [element('p', listed.problem, 'bad')] : []),
-            ...(found.length ? [table(['Host', 'State', 'Services', 'Address', 'Demo on it', ''], found.map(hostRow))] : listed.problem ? [] : [element('p', 'You have no hosts yet.', 'soft')]),
+            ...(found.length ? [table(['Host', 'State', 'Services', 'Address', 'Used by', ''], found.map(hostRow))] : listed.problem ? [] : [element('p', 'You have no hosts yet.', 'soft')]),
             ...(found.length && !state.practice ? [element('p', 'In the Portal they are under Infrastructure > Hosts.', 'soft')] : []))
         suggest(form)
     }
@@ -351,6 +367,9 @@ async function hosts() {
     list().catch(error => rows.replaceChildren(element('p', error.message, 'bad')))
     timer = setTimeout(look, 2000)
 }
+
+const noProxmox = setup => [group('note', element('p', 'Proxmox is not set up yet, so no host can be built. Demos work without it.'), ...setup.missing.map(text => element('p', text))),
+    link('Set up Proxmox', 'proxmox', 'link primary'), link('Build a demo', 'demos', 'link')]
 
 function suggest(form) {
     const {name} = form.elements
@@ -372,24 +391,33 @@ function officeRange(value) {
 
 async function office(id) {
     clearTimeout(timer)
+    info = await json('hosts')
+    const {setup, jobs} = info
+    const key = 'office/' + (id || '')
+    const previous = id && jobs.find(job => job.id === id)
+    screen('New branch office')
+    const left = element('section', [main.firstChild, element('p', 'A host with its own network, DHCP and DNS, made in one go.', 'soft')], 'left')
+    const layout = group('two offices', left)
+    main.append(layout)
+    const rows = made.filter(row => row.job === 'office'), coming = jobs.filter(job => job.office && underway(job))
+    if (rows.length || coming.length) layout.append(group('mine', group('actions', element('h2', 'Your offices')),
+        ...coming.map(job => element('p', [job.office.name + ' office is being built. ', link('See how far it is', 'hosts', 'quiet', job.office.name)])),
+        ...(rows.length ? [table(['Office', 'Host', 'Network', 'DNS zone', 'Made', ''], rows.map(row =>
+            [element('b', row.what), row.server, element('span', row.block, 'num'), row.zone, when(row), group('actions', undoOne(row))]))] : [])))
+    if (!setup.ready) return left.append(...noProxmox(setup))
+    if (id && !previous?.office) throw Error('That job is no longer listed. Start again from Offices.')
     const {hosts: available, next, problem} = await json('host-list')
-    if (problem || !next) throw Error(problem || 'Set up Proxmox on the Hosts page first.')
+    if (problem || !next) return left.append(element('p', problem || 'Your hosts could not be read. Try again.', 'bad'), link('Proxmox settings', 'proxmox'))
     const options = await json('office-options', {})
     const shown = state.owner + '-' + next
-    const key = 'office/' + (id || '')
-    const {setup, jobs} = await json('hosts')
-    const previous = id && jobs.find(job => job.id === id)
-    if (id && !previous?.office) throw Error('That job is no longer listed. Start again from Hosts.')
     if (previous && !kept.has(key)) kept.set(key, {...previous.office, server: previous.host_ready ? previous.name : '', typed: true})
     let typed = kept.get(key)?.typed
-    screen('New branch office')
-    const left = element('section', main.firstChild, 'left')
     const list = element('ul', '', 'office-list')
     list.setAttribute('aria-live', 'polite')
     const form = makeForm(key, [
         {name: 'name', label: 'Office name'},
         {name: 'server', label: 'Host', options: [['', 'Build a new one, ' + shown]], hint: 'Or pick one of yours that is on.'},
-        {name: 'network', label: 'Network', value: options.network, hint: 'Picked for you. Type another if you like.'},
+        {name: 'network', label: 'Network', value: options.network, hint: options.network ? 'Picked for you. Type another if you like.' : 'Such as 198.51.100.0/24.'},
         {name: 'zone', label: 'DNS zone'}], 'Build branch office', async values => {
         if (values.server === undefined) throw Object.assign(Error('Pick a host that is on and runs DNS and DHCP.'), {field: 'server'})
         const same = JSON.stringify(values)
@@ -399,6 +427,7 @@ async function office(id) {
         listed = null
         kept.delete(key)
         history.pushState(null, '', '#/hosts')
+        light('hosts')
         await hosts()
         focusAfter = find('.building h2') || focusAfter
     })
@@ -429,9 +458,9 @@ async function office(id) {
     }
     form.addEventListener('input', describe)
     describe()
-    left.append(element('p', 'A host with its own network, DHCP and DNS, made in one go.', 'soft'), form)
-    main.append(group('two', left, group('mine office', element('h2', 'What you get'), list,
-        element('p', 'The network, DHCP and DNS take a few seconds once the host is ready. Undo removes those three. The host stays until you remove it.', 'soft'))))
+    left.append(form)
+    layout.append(group('mine office', element('h2', 'What you get'), list,
+        element('p', 'The network, DHCP and DNS take a few seconds once the host is ready. Undo removes those three. The host stays until you remove it.', 'soft')))
 }
 
 function hostForm() {
@@ -550,7 +579,8 @@ function clockOf(block, job) {
 
 function hostRow(row) {
     const job = info.jobs.find(item => item.vmid && item.vmid === row.vmid && item.state !== 'done')
-    const demo = demosMade().find(item => item.server === row.name)
+    const demos = demosMade().filter(item => item.server === row.name)
+    const offices = officesMade().filter(item => item.server === row.name).map(item => item.what)
     const services = and(names(row.services)).replace(' and ', ', ')
     const online = row.on && row.state === 'online'
     const status = job && underway(job) ? {start: 'Turning on', remove: 'Being removed'}[job.kind] || 'Busy' : !row.vmid || row.gone ? 'Not on Proxmox' : row.on ? 'On' : 'Off'
@@ -563,7 +593,7 @@ function hostRow(row) {
         acts.push(portal)
     }
     // It has a state only when the Portal knows it.
-    if (row.on && row.state && row.services.includes('dhcp') && !(job && underway(job))) acts.push(link('Move DHCP here', 'change/move/' + row.name, 'quiet', row.name))
+    if (row.on && row.state && row.services.includes('dhcp') && !(job && underway(job))) acts.push(link('Move DHCP here', 'change/move//' + row.name, 'quiet', row.name))
     if (row.vmid && row.built && !(job && underway(job))) {
         if (!row.on && !row.gone) acts.push(button('Turn on', async () => {
             await json('host-start', {vmid: row.vmid})
@@ -578,7 +608,8 @@ function hostRow(row) {
         return go('new')
     }, 'quiet', row.name) : ''
     return [element('b', row.name), group('', element('span', status, status === 'On' ? 'ok' : 'soft'), ...offline), services || ' ', element('span', row.on ? row.ip : '', 'num'),
-        demo ? demo.what : build || ' ', group('actions', ...acts)]
+        offices.length || demos.length ? group('uses', ...(offices.length ? [link(and(offices) + (offices.length > 1 ? ' offices' : ' office'), 'office')] : []),
+            ...demos.map(demo => link(demo.what + ' demo', 'demo/' + demo.run))) : build || ' ', group('actions', ...acts)]
 }
 
 async function remove(row) {
@@ -799,7 +830,7 @@ const SPACE = {name: 'space', label: 'IP space', list: 'spaces', from: 'space'}
 const POINTS = {A: 'An address such as 192.0.2.20.', AAAA: 'An address such as 2001:db8::20.', CNAME: 'Another name, such as web.example.com.',
     PTR: 'A name, such as web.example.com.', TXT: 'Any text.', MX: 'A number and a mail server, such as 10 mail.example.com.'}
 const MANY = {record: ['DNS names', 'loans 192.0.2.20\npayments 192.0.2.21\nshop CNAME www.example.com', 'One per line: the name, then where it points.'],
-    reserve: ['Reserved addresses', '192.0.2.40 printer\n192.0.2.41 camera', 'One per line: the address, then a label if you like. Each must be inside a subnet.'],
+    reserve: ['Reserved addresses', '192.0.2.40 printer\n192.0.2.41 camera', 'One per line: the address, then a label if you like. Each must be inside a network.'],
     block: ['Address blocks', '198.51.100.0/25 branch\n198.51.100.128/25 warehouse', 'One per line: the block, then a name.']}
 const inBlock = demo => demo?.block ? ' This demo has ' + demo.block + '.' : ''
 
@@ -818,10 +849,10 @@ const JOBS = {
             form.elements.type.onchange()
         }},
     reserve: {label: 'Reserve an IP', job: 'one', send: {kind: 'reserve'}, action: 'Reserve address', focus: 'value', fields: () => [
-        {...SPACE, name: 'where'}, {name: 'value', label: 'Address', hint: 'It must be inside a subnet. Add a subnet first if there is none.'},
+        {...SPACE, name: 'where'}, {name: 'value', label: 'Address', hint: 'It must be inside a network. Add a network first if there is none.'},
         {name: 'name', label: 'Label (optional)', optional: true}]},
-    subnet: {label: 'Add a subnet with DHCP', job: 'network', send: {kind: 'subnet'}, action: 'Add subnet', focus: 'address', fields: demo => [
-        SPACE, {name: 'address', label: 'Subnet and size', hint: 'Such as 192.0.2.128/25.' + inBlock(demo)}, {name: 'name', label: 'Name', hint: 'Such as Boston office.'},
+    subnet: {label: 'Add a network', job: 'network', send: {kind: 'subnet'}, action: 'Add network', focus: 'address', fields: demo => [
+        SPACE, {name: 'address', label: 'Network and size', hint: 'Such as 192.0.2.128/25.' + inBlock(demo)}, {name: 'name', label: 'Name', hint: 'Such as Boston office.'},
         {name: 'range', label: 'DHCP range (optional)', optional: true, hint: 'First and last address, such as 192.0.2.140-192.0.2.200. Leave it empty for no DHCP.'}]},
     block: {label: 'Add an address block', job: 'network', send: {kind: 'block'}, action: 'Add block', focus: 'address', fields: demo => [
         SPACE, {name: 'address', label: 'Block and size', hint: 'Such as 198.51.100.0/24.' + inBlock(demo)}, {name: 'name', label: 'Name'}]},
@@ -846,6 +877,11 @@ const JOBS = {
         note: 'This also changes blocks Proxblox did not make. Fill in at least one “Only”. Undo puts the old values back.',
         prepare: ({where_tag, where_value, under, ...rest}) => ({...rest, ...(where_tag || where_value ? {where_tag, where_value} : {}), ...(under ? {under} : {})})}
 }
+
+const GROUPS = {DHCP: ['move'], DNS: ['name', 'copy'], Addresses: ['subnet', 'reserve', 'block', 'tags'], More: ['many', 'list']}
+
+// run: the demo a change belongs to, only when the person came from it or chose it. host: where to move DHCP to.
+const changePath = (id, run = '', host = '') => ['change', id, run, host].join('/').replace(/\/+$/, '')
 
 function control(spec, value) {
     let input
@@ -903,21 +939,22 @@ function makeForm(key, specs, label, submit) {
     return form
 }
 
-async function change(id = 'move', name) {
-    const job = JOBS[id] || JOBS[id = 'move']
-    const demo = open()
-    screen('Make changes')
-    const menu = element('nav', Object.entries(JOBS).map(([name, {label}]) => {
-        const item = link(label, 'change/' + name, '')
+async function change(id = 'move', run, host) {
+    const job = Object.hasOwn(JOBS, id) ? JOBS[id] : JOBS[id = 'move']
+    const demo = demosMade().find(row => row.run === run)
+    screen('Changes')
+    const menu = element('nav', Object.entries(GROUPS).flatMap(([title, ids]) => [element('b', title), ...ids.map(name => {
+        const item = link(JOBS[name].label, changePath(name, demo?.run), '')
         if (name === id) item.setAttribute('aria-current', 'page')
         return item
-    }), 'jobs')
-    menu.setAttribute('aria-label', 'Changes')
-    const key = 'change/' + id + '/' + call
+    })]), 'jobs')
+    menu.setAttribute('aria-label', 'What to change')
+    const here = changePath(id, demo?.run)
+    const key = here
     const specs = job.fields(demo).map(spec => spec.from && demo ? {...spec, value: demo[spec.from]} : spec)
     const form = makeForm(key, specs, 'See the plan', async values => {
-        const body = {job: job.job, ...job.send, ...(job.prepare ? await job.prepare(values) : values), ...(call ? {call} : {})}
-        await review(body, {title: 'Check before you ' + job.action.toLowerCase().replace(/^(\w+).*/, '$1'), action: job.action, verb: job.verb, back: 'change/' + id,
+        const body = {job: job.job, ...job.send, ...(job.prepare ? await job.prepare(values) : values), ...(demo ? {call: demo.run} : {})}
+        await review(body, {title: 'Check before you ' + job.action.toLowerCase().replace(/^(\w+).*/, '$1'), action: job.action, verb: job.verb, back: here,
             pasted: job.job === 'bulk' && !values.upload?.name && !/^kind,/i.test(values.text),
             done: async (row, rows, run) => {
                 kept.delete(key)
@@ -925,23 +962,22 @@ async function change(id = 'move', name) {
                 const after = made.find(item => item.run === run)
                 const note = after ? group('done', element('p', summary(after), 'ok'), undoOne(after), ...oldZoneLink(after)) :
                     element('p', 'Nothing needed changing.', 'ok')
-                await go(call ? 'demo/' + call : 'change/' + id, note)
+                await go(demo ? 'demo/' + demo.run : here, note)
             }})
     })
     const box = element('section', element('h2', job.label))
     if (demosMade().length) {
-        const pick = control({name: 'call', label: 'For', options: [...demosMade().map(row => [row.run, row.what]), ['', 'No demo']]}, call)
+        const pick = control({name: 'call', label: 'For', options: [...demosMade().map(row => [row.run, row.what]), ['', 'No demo']]}, demo?.run || '')
         pick[0].className = 'for'
         pick[0].firstElementChild.onchange = event => {
-            choose(event.target.value)
-            work(visit)
+            work(() => go(changePath(id, event.target.value, host)))
         }
         box.append(...pick)
     }
     if (job.note) box.append(element('p', job.note, 'note'))
     box.append(form)
     main.append(group('split', menu, box))
-    await job.ready?.(form, demo, key, name)
+    await job.ready?.(form, demo, key, host)
     const first = [...form.elements].find(node => node.required && !node.value) || form.elements[job.focus]
     if (document.activeElement !== document.body) focusAfter = first
 }
@@ -1239,7 +1275,7 @@ const undoOne = row => button('Undo', () => review({job: row.job, run: row.run},
         const stays = rows.filter(item => /left alone: /i.test(item.text)).map(item => item.text)
         const note = group('', element('p', (stays.length ? 'Undone, except for this: ' : 'Undone: ' + told(row)[1] + '.'), 'ok'), ...(stays.length ? [items(stays)] : []))
         await load()
-        await go(row.call && made.some(item => item.run === row.call) && !location.hash.includes('undo') ? 'demo/' + row.call : 'undo', note)
+        await go(location.hash.startsWith('#/office') ? 'office' : row.call && made.some(item => item.run === row.call) && !location.hash.includes('undo') ? 'demo/' + row.call : 'undo', note)
     }
 }), 'quiet', row.what)
 
@@ -1248,10 +1284,8 @@ const oldZoneLink = row => row.job === 'zone' && row.state === 'built' && !row.t
 
 function undo() {
     screen('Undo')
-    if (!made.length) {
-        if (!unreadable) main.append(element('p', 'Nothing to undo. Nothing you made here is left.'))
-        return
-    }
+    const elsewhere = element('p', ['Hosts are not in this list. ', link('See your hosts', 'hosts')], 'soft')
+    if (!made.length) return main.append(...(unreadable ? [] : [element('p', 'Nothing to undo.')]), elsewhere)
     const list = rows => table(['What', 'When', ''], rows.map(row => [told(row)[1] || row.what, when(row), group('actions', ...oldZoneLink(row), undoOne(row))]))
     for (const demo of demosMade()) {
         const rows = made.filter(row => row.call === demo.run)
@@ -1261,6 +1295,7 @@ function undo() {
     }
     const rest = made.filter(row => row.job !== 'demo' && !demosMade().some(demo => demo.run === row.call))
     if (rest.length) main.append(...(demosMade().length ? [element('h2', 'Not part of a demo')] : []), list(rest))
+    main.append(elsewhere)
 }
 
 function oldZone(run) {
@@ -1365,8 +1400,8 @@ function script(demo, row, ask, answer) {
             ...oldZoneLink(item), undoOne(item))
         if (host && ask.name === host) reply(see)
     }
-    main.append(group('ask', element('h2', 'If they ask'), link('Add a name', 'change/name', 'link'), link('Add a network', 'change/subnet', 'link'),
-            link('Save a block list', 'change/list', 'link'), link('Add many names', 'change/many', 'link'), link('Copy a zone', 'change/copy', 'link')),
+    main.append(group('ask', element('h2', 'If they ask'), ...[['Add a name', 'name'], ['Add a network', 'subnet'], ['Save a block list', 'list'], ['Add many names', 'many'], ['Copy a zone', 'copy']]
+            .map(([label, id]) => link(label, changePath(id, row.run), 'link'))),
         group('notes', toggle, ...(state.practice ? [element('span', 'Practice has no Portal. With a real key, each step gets a link to it.', 'soft')] : [])),
         columns, list,
         group('compare', button('Compare with the template', () => compare(demo), ''), element('span', 'See what changed since it was built. This changes nothing.', 'soft')))

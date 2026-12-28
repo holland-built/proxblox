@@ -93,6 +93,8 @@ input[type=checkbox] { flex: none; width: 20px; height: 20px; min-height: 0; min
 .mine td { vertical-align: top }
 .mine td div > .soft { display: block }
 .mine td .quiet { margin-block: -10px; background: none }
+.uses { display: grid; gap: 10px; justify-items: start }
+.mine .uses .quiet { white-space: normal }
 .mine .actions { gap: 0 16px }
 .typed { max-width: 320px }
 .split { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 48px; align-items: start }
@@ -101,6 +103,9 @@ input[type=checkbox] { flex: none; width: 20px; height: 20px; min-height: 0; min
 .jobs a { display: flex; align-items: center; min-height: 44px; padding: 6px 16px 6px 0; color: var(--soft); text-decoration: none; line-height: 1.3 }
 .jobs a:hover { color: var(--ink) }
 .jobs a[aria-current] { box-shadow: inset -3px 0 var(--green) }
+.jobs b { padding: 18px 0 2px }
+.jobs b:first-child { padding-top: 0 }
+.jobs a { padding-left: 16px }
 .for { display: flex; align-items: center; gap: 12px; width: fit-content }
 .for select { min-width: 200px; width: auto }
 .done { display: flex; gap: 20px; align-items: center; flex-wrap: wrap }
@@ -152,6 +157,8 @@ td .actions { justify-content: end }
     .cols { display: none }
     .walk { margin-top: 20px }
     .mine td .actions { margin-top: 14px }
+    .jobs b { grid-column: 1 / -1; padding-top: 10px }
+    .jobs a { padding-left: 0 }
     header nav a { padding: 0 10px }
     .walk li:not(.since) { grid-template-columns: 24px minmax(0, 1fr); gap: 6px 12px }
     .walk li > * { grid-column: 2 }
@@ -166,9 +173,13 @@ td .actions { justify-content: end }
     td:empty { display: none }
     td .actions { justify-content: start }
 }
+@media (max-width: 400px) {
+    header nav a { padding: 0 9px }
+    header nav { margin-left: -9px }
+}
 @media (max-width: 360px) {
-    header nav a { padding: 0 6px; font-size: 15px }
-    header nav { margin-left: -6px }
+    header nav a { padding: 0 4px; font-size: 15px; justify-content: center }
+    header nav { margin-left: -4px }
 }
 .lookup { line-height: 22px }
 @media (min-width: 901px) {
@@ -177,7 +188,10 @@ td .actions { justify-content: end }
     .walk li:has(.lookup) { grid-template-columns: 32px 170px minmax(0, 1fr) minmax(0, calc((100% - 458px) * 1.05 / 2.05 - 100px)) 260px }
 }
 
-.office { grid-row: 1 / 3 }
+.offices { grid-template-rows: auto auto 1fr }
+.offices .left { grid-row: 1 / 4 }
+.offices .mine:not(.office) { margin-bottom: 48px }
+.offices .mine > .actions { min-height: 44px }
 .office > p { margin-top: 20px }
 .office-list { list-style: none; border-top: 1px solid var(--line); margin-top: 12px }
 .office-list li { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto; gap: 4px 24px; padding: 16px 0; border-bottom: 1px solid var(--line) }
