@@ -12,6 +12,8 @@
 !scripts/demo-niosx.py
 !scripts/change-niosx.py
 !scripts/site_network.py
+!scripts/site_office.py
+!scripts/old-niosx.py
 !scripts/site_lists.py
 !scripts/site_retag.py
 !scripts/site_retire.py
