@@ -81,7 +81,7 @@ def json_lines(out, ok):
     for s in steps:
         same(sorted(s), ["id", "state", "step", "text"], "step line keys")
         assert s["state"] in ("start", "ok", "fail", "skip") and s["step"] and s["text"], s
-    same(sorted(last), ["done", "ok", "run"], "final line keys")
+    same(sorted(k for k in last if k != "unconfirmed" or last["ok"]), ["done", "ok", "run"], "final line keys")
     same((last["done"], last["ok"]), (True, ok), "final line")
     return steps, last["run"]
 
@@ -220,6 +220,7 @@ def _(ws):
         steps, _ = json_lines(out, False)
         same((rc, steps[0]["state"]), (1, "fail"), "exit and first line")
         assert "DNS name www.acme-bank.lab.example.com -> 10.0.0.10 may be left" in steps[0]["text"], "not named"
+        same([o["mark"] for o in json.loads(out.splitlines()[-1])["unconfirmed"]], [mark], "offered to forget")
     same((sent(ws, "DELETE"), made(ws), record(ws)["status"]), ([], SITE + [""], "clearing"), "nothing older removed")
     same(states(ws), [("clearing", "Clear stopped part way, 4 left")], "status")
     portal(ws, add={"dns/record/50": {"tags": {"niosx_demo": mark}}})        # the create lands after all
