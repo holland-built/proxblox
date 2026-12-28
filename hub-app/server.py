@@ -10,7 +10,7 @@ ROOT = APP.parent
 sys.path[:0] = [str(APP), str(ROOT / "scripts")]
 import hosts, portal, site_retag
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
          "/style.css": ("web/style.css", "text/css"), "/icon.svg": ("icon.svg", "image/svg+xml"),
          "/inter.woff2": ("web/inter.woff2", "font/woff2")}
@@ -24,7 +24,7 @@ VERB = {"demo": "build", "bulk": "apply", "zone": "copy", "one": "apply",
         "network": "apply", "lists": "apply", "retag": "apply", "move": "apply", "retire": "retire"}
 SPACE = r'[^"\\\x00-\x1f]{1,253}'
 DHCP = r"dhcp/(ha_group|host)/[A-Za-z0-9_-]{1,64}"
-REGION = "Americas|Europe|Asia Pacific"
+REGION = hosts.REGION
 HELP = "Add your Infoblox Portal API key: save just the key in a plain text file named .proxblox-key in your home folder, then open Holland Hub again."
 UNEXPECTED = "Proxblox stopped unexpectedly. Look at Undo before you try again."
 SECRET = re.compile(r"\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
@@ -138,7 +138,7 @@ def command(action, body, files):
         preview, write = action == "plan", action == "start"
         args = [cli, "plan" if preview else VERB[job]]
         if job == "demo":
-            name = field(body, "name", r"[a-z0-9][a-z0-9-]{0,28}[a-z0-9]")
+            name = field(body, "name", hosts.DEMO_NAME)
             region = field(body, "region", REGION)
             vmid = field(body, "vmid", r"[1-9][0-9]{2,8}", True)
             server = field(body, "server", r"[A-Za-z0-9-]{1,63}", True)

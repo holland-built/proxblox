@@ -64,6 +64,19 @@ form details[open] { display: grid; gap: 16px }
 .two { display: grid; grid-template: auto 1fr / 380px minmax(0, 1fr); column-gap: 56px }
 .two .left { grid-row: 1 / 3; display: grid; gap: 20px; align-content: start; padding-right: 40px; border-right: 1px solid var(--line) }
 .left form { gap: 20px }
+.left .build-form form { gap: 16px }
+.left:has(.purpose) .top { margin-block-end: 2px }
+.purpose { margin-block-end: 2px }
+.purpose legend { margin-block-end: 8px }
+.purpose label { grid-template-columns: auto minmax(0, 1fr); gap: 10px; font-weight: 500; cursor: pointer }
+.purpose label + label { margin-block-start: 16px }
+.purpose input:checked + span { font-weight: 600 }
+.purpose .soft { display: block; font-weight: 400 }
+.preview b { color: var(--ink) }
+.preview a { display: flex; width: fit-content; margin-block: -10px }
+.build-form fieldset summary { display: inline-flex; align-items: center; list-style: none }
+.build-form fieldset details[open] { gap: 0 }
+.build-form summary::-webkit-details-marker { display: none }
 .left .primary { min-height: 48px; justify-self: stretch }
 .goes a, .size summary { min-height: 44px; margin-block: -10px }
 .goes b { color: inherit }
@@ -71,9 +84,9 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0 }
 legend { padding: 0; font-weight: 600 }
 .checks { display: flex; flex-wrap: wrap; gap: 0 20px }
 .checks label, .check { display: flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 500 }
-input[type=checkbox] { flex: none; width: 20px; height: 20px; min-height: 0; min-width: 0; margin: 0; accent-color: var(--green) }
+input[type=checkbox], input[type=radio] { flex: none; width: 20px; height: 20px; min-height: 0; min-width: 0; margin: 0; accent-color: var(--green) }
+.purpose input { margin-block-start: 2px; cursor: pointer }
 .size summary { display: inline-flex; align-items: center; list-style: none; font-weight: 500 }
-.size summary::-webkit-details-marker { display: none }
 .size details[open] summary { margin-bottom: 0; justify-self: start }
 .news:empty { display: none }
 .building section + section, .news + div:not(:empty) { margin-top: 0 }

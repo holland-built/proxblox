@@ -221,11 +221,19 @@ use_cached_apps() {         # always says out loud that the list may be stale
   echo "    be rejected here — retry when the API is reachable)" >&2
 }
 
-# ---- which services to start once it registers? ----
-if [ -z "$SERVICES" ] && [ -t 0 ]; then
+load_apps() {
   if fetch_apps; then fa=0; else fa=$?; fi
   if [ "$fa" = 2 ]; then exit 1; fi
   if [ "$fa" != 0 ]; then use_cached_apps; fi
+  # Keep a half-built machine's services on resume. MS AD Sync is retiring.
+  if [ -z "$RESUME" ]; then
+    APPS=$(printf ',%s,' "$APPS" | sed 's/,msad,/,/g; s/^,//; s/,$//')
+  fi
+}
+
+# ---- which services to start once it registers? ----
+if [ -z "$SERVICES" ] && [ -t 0 ]; then
+  load_apps
   echo
   echo
   echo "Services available in this tenant:"
@@ -274,9 +282,7 @@ fi
 if [ "$SERVICES" != "none" ]; then
   command -v tofu >/dev/null 2>&1 || { echo "!! missing required tool: tofu (brew install opentofu)" >&2; exit 1; }
   if [ -z "$APPS" ]; then
-    if fetch_apps; then fa=0; else fa=$?; fi
-    if [ "$fa" = 2 ]; then exit 1; fi
-    if [ "$fa" != 0 ]; then use_cached_apps; fi
+    load_apps
   fi
   for want in $(printf '%s' "$SERVICES" | tr ',' ' '); do
     case ",$APPS," in

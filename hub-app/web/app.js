@@ -223,8 +223,8 @@ async function visit() {
     const name = state.owner && Object.hasOwn(PAGES, page) ? page : state.owner ? 'hosts' : 'name'
     const jobs = ['hosts', 'office'].includes(name) ? (await json('hosts')).jobs : []
     known = jobs.filter(job => job.state === 'done').map(job => job.id)
-    const watchingOffice = state.busy && jobs.some(job => job.office && underway(job))
-    if (watchingOffice) state.busy = false
+    const watching = state.busy && jobs.some(job => (job.office || job.demo) && underway(job))
+    if (watching) state.busy = false
     if (state.busy) {
         screen('A job is running')
         main.append(element('p', 'Wait for it to finish, then look again.'), button('Look again', start, ''))
@@ -232,7 +232,7 @@ async function visit() {
     }
     // The old zone is opened from Undo, from a demo or after a copy. It stays on that tab.
     if (name !== 'old-zone' || !nav.querySelector('[aria-current]')) light({old: 'hosts', proxmox: 'hosts', demo: 'demos', new: 'demos', all: 'demos', 'old-zone': 'undo'}[name] || name)
-    if (!watchingOffice || name === 'office') await load() // Hosts shows the build at once, Offices needs the list.
+    if (!watching || name === 'office') await load() // Hosts shows the build at once, Offices needs the list.
     await PAGES[name](...rest)
 }
 
@@ -243,7 +243,7 @@ function light(tab) {
     }
 }
 
-// The last step of an office takes a few seconds, and nothing else can be read in that time. Wait for it.
+// Office and demo builds briefly lock the history during the final step.
 async function whatWasMade() {
     for (let tries = 20; ; tries--) {
         try {
@@ -257,8 +257,10 @@ async function whatWasMade() {
 
 // Everything made here and not undone yet, newest first. Also feeds the pick lists.
 async function load() {
-    made = []
-    if (!state.owner) return
+    if (!state.owner) {
+        made = []
+        return
+    }
     const {rows, text} = await whatWasMade()
     made = rows
     unreadable = text
@@ -293,7 +295,7 @@ function go(path, message) {
 
 // ---- hosts ----
 const STEPS = ['Make the machine on Proxmox', 'Copy the disk', 'Join the Infoblox Portal', 'Give it its name']
-const SIZE = [['cores', 'Processors', 3, 64], ['memory', 'Memory in GB', 4, 256], ['disk', 'Disk in GB', 64, 2048]]
+const SIZE = [['cores', 'Processors', 64], ['memory', 'Memory in GB', 256], ['disk', 'Disk in GB', 2048]]
 const took = seconds => seconds < 60 ? Math.max(1, Math.round(seconds)) + ' s' : Math.round(seconds / 60) + ' min'
 const and = words => words.length > 1 ? words.slice(0, -1).join(', ') + ' and ' + words.at(-1) : words[0] || ''
 const underway = job => ['queued', 'running'].includes(job.state)
@@ -308,16 +310,17 @@ async function hosts() {
     screen('Build a host')
     const {setup} = info
     const left = element('section', main.firstChild, 'left')
-    left.append(element('p', 'A NIOS-X server on your Proxmox, joined to the Portal and ready to use in 10 to 15 minutes.', 'soft'))
+    left.append(element('p', 'A NIOS-X server on your Proxmox, joined to the Portal in 10 to 15 minutes.', 'soft'))
     const layout = group('two', left)
     main.append(layout)
     if (!setup.ready) return left.append(...noProxmox(setup))
-    const form = hostForm()
+    const suggest = buildChoices(left)
     const goes = element('p', ['Goes on ', element('b', setup.address), '. ', link('Proxmox settings', 'proxmox')], 'soft goes')
-    left.append(form, goes)
+    left.append(goes)
     // The news line stays in place, so that a screen reader hears it change.
     const news = element('p', '', 'news ok')
     news.role = 'status'
+    news.tabIndex = -1
     const jobs = element('div')
     const rows = element('div', element('p', 'Reading your hosts…', 'soft'))
     layout.append(group('building', news, jobs), group('mine', group('actions', element('h2', 'Your hosts'), link('Clear old hosts', 'old')), rows))
@@ -325,48 +328,76 @@ async function hosts() {
     const stage = () => info.jobs.map(job => job.vmid + underway(job)).join()
     let shape, seen = stage()
 
+    function restore(container, active, fallback) {
+        const same = container && [...container.querySelectorAll('a,button')].find(node =>
+            node.textContent === active.textContent && node.getAttribute('aria-label') === active.getAttribute('aria-label'))
+        const target = same || fallback
+        target.focus({preventScroll: true})
+    }
     function draw() {
         const now = JSON.stringify(info.jobs)
         if (now !== shape) {
-            const at = jobs.contains(document.activeElement)
+            const active = document.activeElement
+            const at = active.closest('[data-job]'), inNews = news.contains(active)
             jobs.replaceChildren(...info.jobs.filter(job => job.state !== 'done').map(jobBlock))
-            if (at) news.focus()
-            const done = info.jobs.filter(job => job.state === 'done' && info.now - job.ended < 120).at(-1)
+            const done = info.jobs.filter(job => job.state === 'done' && info.now - job.ended < 120).sort((a, b) => b.ended - a.ended)[0]
             news.textContent = !done ? '' : done.kind === 'build' ? done.name + ' is ready.' + (done.text ? ' ' + done.text : '') : done.name + (done.kind === 'remove' ? ' is removed.' : ' is on.')
             if (done?.office) news.replaceChildren(done.office.name + ' office is ready. ', link('See your offices', 'office'))
+            if (done?.demo && done.run && demosMade().some(row => row.run === done.run))
+                news.replaceChildren(done.demo.name + ' demo is ready. ', link('Open it', 'demo/' + done.run))
             if (done?.kind === 'remove') {
                 news.replaceChildren(...info.jobs.filter(job => job.kind === 'remove' && job.state === 'done' && info.now - job.ended < 120)
                     .map(job => element('span', [element('span', job.name + ' is removed.'), button('Build it again', async () => {
                         kept.set('host', {name: job.name, services: job.services})
+                        kept.set('purpose', 'host')
                         await hosts()
                         focusAfter = find('input[name=name]')
                     }, 'quiet', job.name)], 'actions')))
             }
+            if (at) {
+                const job = [...jobs.children].find(node => node.dataset.job === at.dataset.job)
+                restore(job, active, job?.querySelector('h2') || news)
+            } else if (inNews) restore(news, active, news)
             shape = now
         }
         for (const node of jobs.querySelectorAll('[data-job]')) clockOf(node, info.jobs.find(job => job.id === node.dataset.job))
     }
     async function list() {
-        listed = await json('host-list')
+        const result = await json('host-list')
         if (!rows.isConnected) return
+        listed = result
         const building = info.jobs.filter(job => job.kind === 'build' && job.state !== 'done' && !job.built && !job.host_ready).map(job => job.vmid)
         const found = listed.hosts.filter(row => !row.vmid || !building.includes(row.vmid))
+        const active = document.activeElement
+        const host = rows.contains(active) && active.closest('tr')?.querySelector('b')?.textContent
         rows.replaceChildren(...(listed.problem ? [element('p', listed.problem, 'bad')] : []),
             ...(found.length ? [table(['Host', 'State', 'Services', 'Address', 'Used by', ''], found.map(hostRow))] : listed.problem ? [] : [element('p', 'You have no hosts yet.', 'soft')]),
             ...(found.length && !state.practice ? [element('p', 'In the Portal they are under Infrastructure > Hosts.', 'soft')] : []))
-        suggest(form)
+        if (host) restore([...rows.querySelectorAll('tr')].find(row => row.querySelector('b')?.textContent === host), active, news)
+        suggest()
     }
     async function look() {
         if (!rows.isConnected) return
         try {
-            info = await json('hosts')
+            const next = await json('hosts')
+            if (!rows.isConnected) return
+            const finished = next.jobs.filter(job => job.demo && job.state === 'done' && !known.includes(job.id))
+            if (finished.length) {
+                await load()
+                if (!rows.isConnected) return
+                for (const job of finished) {
+                    known.push(job.id)
+                    kept.delete('draft/' + job.id)
+                }
+                shape = null
+            }
+            info = next
             draw()
-            if (seen !== (seen = stage())) list().catch(() => {})
+            if (seen !== (seen = stage()) || finished.length) list().catch(() => {})
         } catch { /* The server restarts, or the line is down. The next look tells. */ }
         timer = setTimeout(look, info.jobs.some(underway) ? 2000 : 10000)
     }
     draw()
-    if (kept.get('host')?.name === undefined && listed) suggest(form)
     list().catch(error => rows.replaceChildren(element('p', error.message, 'bad')))
     timer = setTimeout(look, 2000)
 }
@@ -374,10 +405,114 @@ async function hosts() {
 const noProxmox = setup => [group('note', element('p', 'Proxmox is not set up yet, so no host can be built. Demos work without it.'), ...setup.missing.map(text => element('p', text))),
     link('Set up Proxmox', 'proxmox', 'link primary'), link('Build a demo', 'demos', 'link')]
 
-function suggest(form) {
-    const {name} = form.elements
-    if (!listed.next || kept.get('host')?.name !== undefined || document.activeElement === name && name.value) return
-    name.value = name.dataset.next = state.owner + '-' + listed.next
+function buildChoices(left) {
+    const choices = element('fieldset', element('legend', 'What is it for?'), 'purpose')
+    const panel = element('div', '', 'build-form')
+    left.append(choices, panel)
+    const current = kept.get('purpose') || 'host'
+    for (const [value, label, detail] of [
+        ['host', 'Just a host', 'Nothing else is made.'],
+        ['office', 'Branch office', 'Adds a network, DHCP and DNS names.'],
+        ['demo', 'Customer demo', 'Adds sample data and a script for the call.']
+    ]) {
+        const radio = element('input')
+        Object.assign(radio, {type: 'radio', name: 'purpose', value, checked: value === current})
+        const hint = element('span', detail, 'soft')
+        hint.id = 'purpose-' + value
+        radio.setAttribute('aria-label', label)
+        radio.setAttribute('aria-describedby', hint.id)
+        choices.append(element('label', [radio, element('span', [label, hint])]))
+    }
+    // Only the fields below the radios change, so the arrow keys keep working.
+    let suggest
+    function pick(value) {
+        kept.set('purpose', value)
+        if (value === 'host') {
+            const form = hostForm(panel)
+            suggest = () => {
+                const {name} = form.elements
+                if (!listed?.next || kept.get('host')?.name !== undefined || document.activeElement === name && name.value) return
+                name.value = name.dataset.next = state.owner + '-' + listed.next
+            }
+        } else suggest = combinedForm(panel, value)
+        suggest()
+    }
+    choices.onchange = event => {
+        clearProblem()
+        pick(event.target.value)
+    }
+    pick(current)
+    return () => suggest()
+}
+
+function combinedForm(panel, purpose) {
+    const office = purpose === 'office'
+    const key = 'build-' + purpose
+    let options, shown, zone
+    const form = makeForm(key, office ? [
+        {name: 'name', label: 'Office name'},
+        {name: 'network', label: 'Network'}
+    ] : [
+        {name: 'name', label: 'Customer or call name'},
+        {name: 'region', label: 'Region', options: REGIONS}
+    ], 'Build host and ' + purpose, async values => {
+        if (office) return submitBuild('host-office', {...values, server: '', zone}, shown, key)
+        const name = slug(values.name)
+        if (name.length < 2) throw Object.assign(Error('Use at least 2 letters or digits.'), {field: 'name'})
+        await submitBuild('host-build', {services: ['dns', 'dhcp'], demo: {name, region: values.region}}, shown, key)
+    })
+    const {name, network, region} = form.elements
+    const more = office ? link('Change host or zone', 'office') : link('Use a host you have', 'new')
+    more.onclick = () => {
+        if (office) kept.set('office/', {name: name.value, network: network.value || undefined, server: ''})
+        else {
+            serverPicked = false
+            kept.set('new', {name: name.value, region: region.value})
+        }
+    }
+    const summary = element('span')
+    const send = form.lastElementChild
+    send.before(group('soft preview', summary, more))
+    panel.replaceChildren(form)
+    function describe() {
+        shown = listed?.next ? state.owner + '-' + listed.next : ''
+        const short = slug(name.value)
+        zone = short && options ? short + '.' + options.parent : ''
+        summary.replaceChildren('Builds ', element('b', shown || 'a new host'), ' with DNS and DHCP, and ',
+            office ? 'the zone ' + (zone || '—') + '.' : (short ? state.owner + '-' + short : 'a demo') + ' in the Portal.')
+        send.disabled = !shown || office && !options
+    }
+    if (office) {
+        let typed = kept.get(key)?.network !== undefined
+        network.oninput = () => { typed = true }
+        form.addEventListener('input', () => {
+            if (!typed) delete kept.get(key).network
+        })
+        json('office-options', {}).then(result => {
+            options = result
+            if (!typed) network.value = options.network
+            describe()
+        }).catch(error => form.append(element('p', error.message, 'bad')))
+    }
+    form.addEventListener('input', describe)
+    return describe
+}
+
+async function submitBuild(path, body, shown, key) {
+    // Pressed again because the answer got lost: the same build, not a second one.
+    const same = JSON.stringify([path, body])
+    if (sent.body !== same) sent = {body: same, id: Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')}
+    const job = await json(path, {...body, shown, request: sent.id})
+    if (body.demo) kept.set('draft/' + job.id, kept.get(key))
+    sent = {}
+    listed = null
+    kept.delete(key)
+    if (key.startsWith('office/')) {
+        history.pushState(null, '', '#/hosts')
+        light('hosts')
+    }
+    await hosts()
+    focusAfter = find('.building h2') || focusAfter
 }
 
 function officeRange(value) {
@@ -424,16 +559,7 @@ async function office(id) {
         {name: 'network', label: 'Network', value: options.network, hint: options.network ? 'Picked for you. Type another if you like.' : 'Such as 198.51.100.0/24.'},
         {name: 'zone', label: 'DNS zone'}], 'Build branch office', async values => {
         if (values.server === undefined) throw Object.assign(Error('Pick a host that is on and runs DNS and DHCP.'), {field: 'server'})
-        const same = JSON.stringify(values)
-        if (sent.body !== same) sent = {body: same, id: Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')}
-        await json('host-office', {...values, shown, request: sent.id, ...(id ? {replaces: id} : {})})
-        sent = {}
-        listed = null
-        kept.delete(key)
-        history.pushState(null, '', '#/hosts')
-        light('hosts')
-        await hosts()
-        focusAfter = find('.building h2') || focusAfter
+        await submitBuild('host-office', {...values, ...(id ? {replaces: id} : {})}, shown, key)
     })
     const {name, server, network, zone} = form.elements
     for (const host of available) {
@@ -467,72 +593,92 @@ async function office(id) {
         element('p', 'The network, DHCP and DNS take a few seconds once the host is ready. Undo removes those three. The host stays until you remove it.', 'soft')))
 }
 
-function hostForm() {
+function hostForm(panel) {
     const form = element('form')
     const old = kept.get('host') || {}
     const picked = old.services || ['dns', 'dhcp']
     const [label, hint] = control({name: 'name', label: 'Name', optional: true, hint: ' '}, old.name)
-    const checks = info.services.map(([id, text]) => {
+    const checks = group('checks'), extra = group('checks')
+    for (const [id, text] of info.services) {
         const box = element('input')
         Object.assign(box, {type: 'checkbox', name: 'services', value: id, checked: picked.includes(id)})
-        return element('label', [box, text])
-    })
-    const services = element('fieldset', [element('legend', 'Services'), group('checks', ...checks)])
+        const row = ['dns', 'dhcp', 'ntp'].includes(id) ? checks : extra
+        row.append(element('label', [box, text]))
+    }
+    const services = element('fieldset', [element('legend', 'Services'), checks])
+    if (extra.childElementCount) {
+        const more = element('details', [element('summary', 'More services', 'quiet'), extra])
+        more.open = !!extra.querySelector(':checked')
+        services.append(more)
+    }
     const size = element('p')
-    const fold = element('details', [element('summary', 'Change', 'quiet'), ...SIZE.flatMap(([name, text, low, high]) => {
-        const nodes = control({name, label: text}, old[name] || low)
-        Object.assign(nodes[0].lastElementChild, {type: 'number', min: low, max: high, inputMode: 'numeric'})
+    const typed = {...old.size}
+    const fold = element('details', [element('summary', 'Change', 'quiet'), ...SIZE.flatMap(([name, text, high]) => {
+        const nodes = control({name, label: text}, typed[name])
+        Object.assign(nodes[0].lastElementChild, {type: 'number', min: info.sizes.default[name], max: high, inputMode: 'numeric'})
         return nodes
     })])
     fold.firstChild.setAttribute('aria-label', 'Change the size')
     form.append(label, hint, services, group('size', element('b', 'Size'), size, fold), element('button', 'Build host', 'primary'))
     form.noValidate = true
-    const values = () => {
+    function describe(event) {
+        const input = event?.target
+        if (input?.type === 'number') typed[input.name] = input.value
         const data = new FormData(form)
-        return {name: data.get('name').trim(), services: data.getAll('services'), ...Object.fromEntries(SIZE.map(([name]) => [name, data.get(name).trim()]))}
-    }
-    const describe = () => {
-        const {name, cores, memory, disk} = values()
+        const name = data.get('name').trim(), chosen = data.getAll('services')
+        const alone = ['dgw', 'discovery'].find(id => chosen.includes(id))
+        const defaults = info.sizes[alone || 'default']
+        for (const [field] of SIZE) {
+            const node = form.elements[field]
+            if (typed[field] === undefined && input !== node) node.value = defaults[field]
+            node.placeholder = defaults[field]
+        }
+        const {cores, memory, disk} = form.elements
         hint.textContent = !name || /-\d+$/.test(name) ? '' : 'To put a demo on it later, end the name with a number, such as ' + state.owner + '-' + (listed?.next || 250) + '.'
-        size.textContent = (cores || 3) + ' processors, ' + (memory || 4) + ' GB memory, ' + (disk || 64) + ' GB disk'
+        size.textContent = (cores.value || defaults.cores) + ' processors, ' + (memory.value || defaults.memory) + ' GB memory, ' + (disk.value || defaults.disk) + ' GB disk'
+        if (event) {
+            kept.set('host', {name: name === (form.elements.name.dataset.next || '') ? undefined : name, services: chosen, size: typed})
+            clearProblem()
+        }
+        if (alone && chosen.length > 1) showProblem(Object.assign(Error(names([alone])[0] + ' needs a host of its own. Untick it, or untick the others.'), {field: 'services'}))
     }
-    form.oninput = () => {
-        const now = values()
-        if (now.name === (form.elements.name.dataset.next || '')) delete now.name
-        kept.set('host', now)
-        clearProblem()
-        describe()
-        const alone = ['dgw', 'discovery'].find(id => now.services.includes(id)) // The Portal refuses these beside others.
-        if (alone && now.services.length > 1) showProblem(Object.assign(Error(names([alone])[0] + ' needs a host of its own. Untick it, or untick the others.'), {field: 'services'}))
-    }
+    form.oninput = describe
     form.onsubmit = event => {
         event.preventDefault()
-        work(async () => {
-            const body = values()
-            if (body.name === form.elements.name.dataset.next) body.name = '' // The next number is picked when the build starts.
-            const shown = body.name ? '' : form.elements.name.dataset.next || ''
-            // Pressed again because the answer got lost: the same build, not a second one.
-            const same = JSON.stringify(body)
-            if (sent.body !== same) sent = {body: same, id: Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')}
-            await json('host-build', {...body, shown, request: sent.id})
-            sent = {}
-            listed = null // The next number is another one now.
-            kept.delete('host')
-            await hosts()
-            focusAfter = find('.building h2')
-        })
+        const data = new FormData(form)
+        const next = form.elements.name.dataset.next || ''
+        const name = data.get('name').trim() === next ? '' : data.get('name').trim()
+        const size = Object.fromEntries(SIZE.map(([field]) => [field, data.get(field)]))
+        work(() => submitBuild('host-build', {name, services: data.getAll('services'), ...size}, name ? '' : next, 'host'))
     }
+    panel.replaceChildren(form)
     describe()
     return form
 }
 
 const jobAct = (label, path, job, style) => button(label, async () => {
     await json(path, {id: job.id})
+    if (path === 'host-dismiss') kept.delete('draft/' + job.id)
     await hosts()
 }, style, job.name || 'the new host')
 
+async function changeDemo(job) {
+    await json('host-dismiss', {id: job.id})
+    const draft = kept.get('draft/' + job.id) || job.demo
+    kept.delete('draft/' + job.id)
+    if (job.host_ready) {
+        serverPicked = true
+        kept.set('new', {...draft, server: job.name, retry: true})
+        return go('new')
+    }
+    kept.set('purpose', 'demo')
+    kept.set('build-demo', draft)
+    await hosts()
+    focusAfter = find('input[name=name]')
+}
+
 function jobBlock(job) {
-    const name = job.office ? job.office.name + ' office' : job.name || 'A new host'
+    const name = job.demo ? job.demo.name + ' demo' : job.office ? job.office.name + ' office' : job.name || 'A new host'
     const failed = job.state === 'failed', waits = job.state === 'queued'
     const title = element('h2', name + (failed ? {office: ' is not finished', build: job.built && !job.host_ready ? ' is built, with one step left' : ' is not finished', start: ' did not start', remove: ' is not removed'}[job.kind] :
         waits ? ' waits for its turn' : {office: ' is being built', build: ' is being built', start: ' is being turned on', remove: ' is being removed'}[job.kind]))
@@ -548,12 +694,14 @@ function jobBlock(job) {
         const at = job.times.findIndex(([, end]) => !end)
         const steps = job.kind === 'build' ? [...STEPS, 'Start ' + and(names(job.services))] : []
         if (job.office) steps.push('Network, DHCP and DNS')
+        if (job.demo) steps.push('Demo site, DNS zone and names')
         block.append(element('ol', steps.map((text, n) =>
             element('li', [element('span', text), element('span', '', 'num')], job.times[n]?.[1] && n !== at ? 'past' : n === at ? failed ? 'stopped' : 'now' : '')), 'steps'))
     }
     if (failed) block.append(group('actions',
         job.recorded ? link('Undo', 'undo') : jobAct('Try again', 'host-again', job, ''),
         ...(job.office && !job.recorded && (job.host_ready || !job.vmid) ? [link('Correct office', 'office/' + job.id)] : []),
+        ...(job.demo && !job.recorded && (job.host_ready || !job.vmid) ? [button('Change the demo', () => changeDemo(job))] : []),
         ...(job.kind !== 'start' && job.vmid && !job.host_ready ? [button('Remove', () => remove(job), 'quiet', name)] : []),
         ...(job.kind === 'build' && job.vmid && !job.host_ready ? [] : [jobAct('Close', 'host-dismiss', job, 'quiet')])))
     else if (waits && !job.times.length) block.append(jobAct('Cancel', 'host-dismiss', job, 'quiet'))
@@ -1106,7 +1254,10 @@ async function newDemo() {
         server.add(option)
     }
     const usable = [...server.options].filter(option => option.value && !option.disabled)
-    server.value = serverPicked && usable.some(option => option.value === old) || old === '' && serverPicked ? old : usable[0]?.value ?? ''
+    if (kept.get('new')?.retry && !usable.some(option => option.value === old)) {
+        if (![...server.options].some(option => option.value === old)) server.add(new Option(old + ' (not listed yet)', old))
+        server.value = old
+    } else server.value = serverPicked && (old === '' || usable.some(option => option.value === old)) ? old : usable[0]?.value ?? ''
     server.onchange = () => { serverPicked = true }
     if (!usable.length) server.closest('label').nextElementSibling.textContent = 'None of your lab servers can answer now, so the demo has no live DNS answer.'
     focusAfter = name

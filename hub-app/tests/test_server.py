@@ -685,7 +685,7 @@ class PracticeHosts(unittest.TestCase):
 
     def test_whole_life(self):
         self.assertEqual(list(self.names()), ["alex-254", "alex-253", "alex-251", "alex-249", "alex-208", "alex-207"])
-        self.assertEqual(len(self.request("/api/hosts")["services"]), 10)
+        self.assertEqual(len(self.request("/api/hosts")["services"]), 9)
         self.request("host-build", dict(services=["discovery"]))
         self.request("host-build", dict(services=["ntp", "dns"], name="alex-branch"))
         self.assertEqual([j["state"] for j in self.request("/api/hosts")["jobs"]][1], "queued")
@@ -719,6 +719,104 @@ class PracticeHosts(unittest.TestCase):
         for path in ("host-remove", "host-start"):
             self.assertIn("did not build", self.request(path, dict(vmid="251"), 400)["error"])
         self.assertIn("alex-251", self.names())
+
+    demo_build = dict(demo=dict(name="acme", region="Europe"), services=["dns", "dhcp"], request="ab" * 12)
+
+    def test_demo_build(self):
+        body = dict(self.demo_build, demo=dict(name="office-visit", region="Europe"))
+        first = self.request("host-build", body)
+        self.assertEqual(first, self.request("host-build", body))
+        self.request("host-build", dict(body, request="cd" * 12), 400)
+        done = self.wait("done", "failed")
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(len(done["times"]), 6)
+        self.assertEqual(len(self.http.hosts.jobs), 1)
+        self.assertEqual(self.request("office-options", {})["network"], "198.51.100.0/24")
+        self.request("host-build", dict(body, request="ef" * 12))
+        failed = self.wait("failed", "done")
+        self.assertIn("already in this account", failed["text"])
+        self.assertFalse(failed["vmid"])
+        self.assertEqual(self.request("/api/host-list")["next"], "256")
+        Practice.undo(self, dict(job="demo", run=done["run"]))
+        self.assertIn(done["name"], self.names())
+
+    def test_demo_restart(self):
+        hosts = self.http.hosts
+        script, ready = hosts.script, threading.Event()
+        def lost(job, args, **env):
+            answer = script(job, args, **env)
+            if args[:2] == ["demo", "build"]:
+                ready.set()
+                while not hosts.closed:
+                    time.sleep(.02)
+                raise server.hosts.Failed("")
+            return answer
+        with patch.object(hosts, "script", lost):
+            self.request("host-build", self.demo_build)
+            self.assertTrue(ready.wait(30))
+            self.http.shutdown()
+            self.http.server_close()
+        self.http = server.serve(("127.0.0.1", 0), self.root, self.key)
+        threading.Thread(target=self.http.serve_forever, args=(.02,), daemon=True).start()
+        self.addCleanup(self.http.server_close)
+        self.addCleanup(self.http.shutdown)
+        done = self.wait("done", "failed")
+        self.assertEqual(done["state"], "done", done)
+        path, = (hosts.root / "runs").glob("*.json")
+        self.assertEqual(json.loads(path.read_text())["run"], done["run"])
+        self.assertEqual(self.request("/api/host-list")["next"], "256")
+
+    def test_demo_retry(self):
+        hosts = self.http.hosts
+        script = hosts.script
+        delays = ["Expected one server named alex-255", "alex-255 is not online.",
+                  "alex-255 is not running DNS in the Portal", "Another demo build or clear is running."]
+        def partial(job, args, **env):
+            if args[:2] != ["demo", "build"]:
+                return script(job, args, **env)
+            if delays:
+                return 1, json.dumps(dict(state="fail", text=delays.pop(0)))
+            script(job, args, **env)
+            path, = (hosts.root / "runs").glob("*.json")
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), status="partial")))
+            raise server.hosts.Failed("Stopped part way.")
+        with patch.object(hosts, "script", partial):
+            job = self.request("host-build", self.demo_build)
+            failed = self.wait("failed", "done")
+        self.assertTrue(failed.get("recorded"), failed)
+        self.assertIn("host is ready", failed["text"])
+        self.assertIn("Undo it, then try again.", failed["text"])
+        with patch.object(hosts, "script", side_effect=AssertionError("second demo")):
+            with self.assertRaisesRegex(server.hosts.Failed, "Undo it, then try again"):
+                hosts.do_build(failed)
+        path, = (hosts.root / "runs").glob("*.json")
+        Practice.undo(self, dict(job="demo", run=path.stem))
+        self.assertFalse(self.request("/api/hosts")["jobs"][-1]["recorded"])
+        def lost(job, args, **env):
+            script(job, args, **env)
+            return 1, ""
+        with patch.object(hosts, "script", lost):
+            self.request("host-again", job)
+            done = self.wait("done", "failed")
+        self.assertEqual(done["state"], "done", done)
+        self.assertNotEqual(done["run"], path.stem)
+        self.assertEqual(self.request("/api/host-list")["next"], "256")
+
+    def test_demo_fields(self):
+        for bad in (dict(demo=None), dict(demo={}), dict(demo=dict(name="Bad", region="Europe")),
+                    dict(demo=dict(name="acme", region="Moon")), dict(services=["dhcp"]),
+                    dict(name="alex-west2"), dict(name="bob-123"), dict(services=["dns", "msad"])):
+            self.request("host-build", dict(self.demo_build, **bad), 400)
+        self.request("host-build", dict(services=["msad"]), 400)
+        self.assertEqual(self.request("/api/hosts")["names"]["msad"], "MS AD Sync")
+        self.assertFalse(self.http.hosts.jobs)
+
+    def test_starting_sizes(self):
+        for service, typed, expected in (("discovery", {}, (8, 16, 100)), ("dgw", {}, (4, 4, 64)),
+                                         ("discovery", dict(cores="3", memory="4", disk="64"), (3, 4, 64))):
+            self.request("host-build", dict(services=[service], **typed))
+            job = self.http.hosts.jobs[-1]
+            self.assertEqual((job["cores"], job["memory"], job["disk"]), expected)
 
     office = dict(name="Dallas", shown="alex-255", network="198.51.100.0/24", zone="dallas.example.com", request="ab" * 12)
 

@@ -1,16 +1,16 @@
-// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed|host|hostkeys|hostfaults|office|move|movekeys|old]
+// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed|host|hostkeys|hostfaults|purpose|purposekeys|office|move|movekeys|old]
 // The page on its own practice server: one whole call, what goes wrong, or several demos. Without arguments, all of them, 4 at a time.
 import assert from 'node:assert/strict'
 import {execFile, spawn} from 'node:child_process'
 import {existsSync, mkdtempSync, readdirSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
-import {begin, hands, playwright, wholeCall, wholeHost, wholeOffice, wholeOld, wholeMove} from './call.mjs'
+import {begin, hands, playwright, wholeCall, wholePurpose, wholeHost, wholeOffice, wholeOld, wholeMove} from './call.mjs'
 
 const [, self, engine, width, how] = process.argv
 if (!engine) {
     const jobs = ['webkit', 'chromium'].flatMap(engine => [1440, 1280, 390, 320].flatMap(width =>
-        ({1440: ['mouse', 'keyboard', 'faults', 'mixed', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'office', 'old'], 390: ['mouse', 'keyboard', 'faults', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'office', 'old'], 320: ['mouse', 'host', 'move', 'movekeys', 'office', 'old']}[width] || ['mouse']).map(how => [engine, width, how])))
+        ({1440: ['mouse', 'keyboard', 'faults', 'mixed', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'purpose', 'purposekeys', 'office', 'old'], 390: ['mouse', 'keyboard', 'faults', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'purpose', 'purposekeys', 'office', 'old'], 320: ['mouse', 'host', 'move', 'movekeys', 'purpose', 'office', 'old']}[width] || ['mouse']).map(how => [engine, width, how])))
     let failed = 0
     await Promise.all([1, 2, 3, 4].map(async () => {
         while (jobs.length) {
@@ -43,14 +43,16 @@ if (engine === 'webkit' && !existsSync(playwright.webkit.executablePath())) {
     const installed = readdirSync(cache).filter(name => name.startsWith('webkit-')).sort().at(-1)
     options.executablePath = process.env.WEBKIT_PATH || cache + installed + '/pw_run.sh'
 }
-const browser = await playwright[engine].launch(options)
-const page = await browser.newPage({viewport: {width: +width, height: +width > 1000 ? 900 : 844}, reducedMotion: 'reduce'})
+let browser, page
 try {
+    browser = await playwright[engine].launch(options)
+    page = await browser.newPage({viewport: {width: +width, height: +width > 1000 ? 900 : 844}, reducedMotion: 'reduce'})
     const hand = hands(page, how === 'keyboard' || how === 'office' || how === 'old' || how.endsWith('keys'))
     await page.goto(url)
     await begin(hand)
     const open = page_ => async () => { await page.goto('about:blank'); await page.goto(url + page_); await hand.idle() }
     if (how === 'hostfaults') await hostFaults({...hand, open: open('')})
+    else if (how.startsWith('purpose')) await wholePurpose(hand)
     else if (how === 'office') await wholeOffice(hand)
     else if (how === 'old') await wholeOld(hand)
     else if (how.startsWith('host')) await wholeHost(hand)
@@ -60,10 +62,10 @@ try {
         await {faults, mixed}[how]({...hand, open: open('#/demos')})
     } else await wholeCall(hand)
 } catch (error) {
-    console.log(await page.locator('body').innerText())
+    if (page) console.log(await page.locator('body').innerText())
     throw error
 } finally {
-    await browser.close()
+    await browser?.close()
     await new Promise(resolve => { server.once('exit', resolve); server.kill() })
     rmSync(data, {recursive: true, force: true, maxRetries: 9, retryDelay: 200}) // a script it started may still write
 }
@@ -372,6 +374,7 @@ async function hostFaults({page, idle, fill, see, check, press, go, heading, ope
     await answer('host-list', body => ({...body, hosts: [busy, {...busy, vmid: '215', name: 'sample-215', services: ['orpheus']}, {...busy, vmid: '216', name: 'sample-' + 'long'.repeat(14)},
         {...busy, vmid: '217', name: 'sample-217', built: false, on: false, state: '', services: ['dns', 'dhcp']}]}), async () => {
         await see('NIOS Grid Connector')
+        await see(/MS AD Sync/)
         const wide = page.viewportSize()
         for (const width of wide.width > 1000 ? [1440, 1280, 1279, 1024, 901] : [wide.width]) {
             await page.setViewportSize({...wide, width})

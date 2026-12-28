@@ -4,7 +4,7 @@ Build a NIOS-X host on your Proxmox and join it to the Infoblox Portal. Prepare 
 
 ## First run
 
-1. Open Proxblox and enter your initials (2 to 20 letters, digits or hyphens, unique in the shared account). To build hosts, [set up Proxmox](#build-a-host) once. For a demo, open **Demos**, enter the customer's name and choose **See the plan**. Nothing is made until you choose **Build demo**.
+1. Open Proxblox and enter your initials (2 to 20 letters, digits or hyphens, unique in the shared account). To build hosts, [set up Proxmox](#build-a-host) once. For a demo on a new host, choose **Customer demo** on **Hosts**. For a demo without a new host, open **Demos**, enter the customer's name and choose **See the plan**. On that page, nothing is made until you choose **Build demo**.
 2. For a real demo, save just your own **Infoblox Portal API key** in a plain text file named `.proxblox-key` in your home folder (on Windows, `%USERPROFILE%\.proxblox-key`), then open Holland Hub again. The Hub mounts the key read-only at `/run/secrets/portal-key`. You can open the page without a key.
 3. The demo page is your script: what to show, what to look for and what you could say. **Ask it now** gets a live DNS answer. A new demo can take 2 minutes to reach the server. If it still does not answer, check your VPN.
 4. After the call choose **Undo this demo**. It lists what goes, removes it, and looks in the Portal to check that the demo is gone.
@@ -35,12 +35,22 @@ Then open Holland Hub again, choose **Set up Proxmox**, and fill in the address,
 
 > The login must be root, or be able to run any command with `sudo` without a password. The scripts use `qm` and write to `/etc/pve`, so an API token or a Proxmox role is not enough. Treat this key like the root password.
 
+On **Hosts**, pick one option under **What is it for?**
+
+| Choice | What to do |
+|---|---|
+| Just a host | Check the name and tick the services. **More services** shows the rest. Choose **Build host**. |
+| Branch office | Name the office and check the network picked for you. **Build host and office** makes a DNS and DHCP host and sets up the office. To pick another host or DNS zone, choose **Change host or zone**. |
+| Customer demo | Give the customer or call a name and pick the region. **Build host and demo** checks the name first, builds a DNS and DHCP host, then adds the site and sample names. **Open it** takes you to the script. **Use a host you have** takes your answers to New demo. |
+
+If the demo stops part way, the host stays. If you see **Undo**, use it to remove what the demo made, then go back to **Hosts** and choose **Try again**. **Change the demo** lets you correct the name. Undoing a demo after a call also leaves the host.
+
 | Good to know | |
 |---|---|
 | Time | 10 to 15 minutes, most of it while the new server updates itself. You can close the page or restart the Hub. The build goes on where it was. |
-| Name | Starts with your initials, then letters and digits. The suggested number is never used twice. A demo can only use a host whose name ends with a number. |
-| Size | At least 3 processors, 4 GB memory and 64 GB disk. |
-| Services | The list comes from your account, at most these 10: DNS, DHCP, NTP, Anycast, Data Connector, MS AD Sync, DNS Forwarding Proxy, Access Authentication, Discovery Gateway and Network Discovery. The last two each need a host of their own. NIOS Grid Connector is not there, because the Portal allows it only on NIOS appliances. |
+| Name | Starts with your initials, then letters and digits. The suggested number is never used twice. For a demo, use your initials, a hyphen and digits only, such as jsmith-257. |
+| Size | The minimum is 3 processors, 4 GB memory and 64 GB disk. Discovery Gateway starts with 4 processors. Network Discovery starts with 8 processors, 16 GB memory and 100 GB disk. Choose **Change** to set your own size. |
+| Services | DNS, DHCP and NTP are in view. **More services** lists Anycast, Data Connector, DNS Forwarding Proxy, Access Authentication, Discovery Gateway and Network Discovery when your account offers them. The last two each need a host of their own. MS AD Sync only shows on hosts that already run it. NIOS Grid Connector is not there, because the Portal allows it only on NIOS appliances. |
 | Ready | Only once the Portal shows the host online and every service you picked as started on it, and the join token is off its start disk. |
 | Remove | Shows what goes first. It removes the machine, its host in the Portal and its services, and cannot be undone. It stops if anything changed since you looked, or if the host runs a service that was started elsewhere. |
 | Built with `./niosx` | You can see it here, marked **Built outside Proxblox**. Turn it on or remove it where you built it. |
@@ -48,7 +58,7 @@ Then open Holland Hub again, choose **Set up Proxmox**, and fill in the address,
 | Join token | It is on a small start disk that only root on Proxmox can read, and is taken off once the host has joined. If that fails, the page says the host is built with one step left, and **Try again** does it. |
 | New Proxmox | If you installed Proxmox again, open **Proxmox was installed again** in the settings and enter its new fingerprint. Until then Proxblox refuses it. Hosts from before the new installation can no longer be changed here. |
 
-The first eight have been started together on one real host with 4 GB of memory. Discovery Gateway and Network Discovery use the same call and have not been started on a real host yet. Which ones start also depends on your licences.
+The first seven have been started together on one real host with 4 GB of memory. Discovery Gateway and Network Discovery use the same call and have not been started on a real host yet. Which ones start also depends on your licences.
 
 ## New branch office
 

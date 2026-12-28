@@ -11,14 +11,18 @@ SERVICES = dict(dns="DNS", dhcp="DHCP", ntp="NTP", anycast="Anycast", cdc="Data 
                 dfp="DNS Forwarding Proxy", orpheus="NIOS Grid Connector", authn="Access Authentication",
                 dgw="Discovery Gateway", discovery="Network Discovery")
 ALONE = ("dgw", "discovery")        # the Portal refuses these beside other services
-NOT_HERE = "orpheus"                # the Portal offers it, and refuses it on every NIOS-X server. A host can still show it
+NOT_HERE = ("orpheus", "msad")      # existing hosts can still show these
+DEMO_NAME = r"[a-z0-9][a-z0-9-]{0,28}[a-z0-9]"
+REGION = "Americas|Europe|Asia Pacific"
+MINIMUM = dict(cores=3, memory=4, disk=64)
+SIZES = dict(default=MINIMUM, dgw=dict(MINIMUM, cores=4), discovery=dict(cores=8, memory=16, disk=100))
 PRACTICE = dict(PVE="root@pve-lab", POOL="local-zfs", BRIDGE="vmbr0", IMG="proxmox:auto")
 USUAL = [4, 39, 209, 1, 470]        # seconds per step of the first real build, until a build here has shown its own
 WAIT = 30 * 60                      # how long a new machine may take to reach the Portal
 NO_KEY = "Save the private SSH key for Proxmox in a file named .proxblox-proxmox-key in your home folder, then open Holland Hub again."
 NO_TOKEN = "Save the Portal's join token in a file named .proxblox-join-token in your home folder, then open Holland Hub again."
-LOCKED = "Another build, copy or clear is running."
-NOT_YET = re.compile(r"is not online|Expected one host|Could not match this host|Could not find exactly one|Check that .* is running")
+LOCKED = ("Another build, copy or clear is running.", "Another demo build or clear is running.")
+NOT_YET = re.compile(r"is not online|Expected one server named|is not running DNS in the Portal|Expected one host|Could not match this host|Could not find exactly one|Check that .* is running")
 UNEXPECTED = "Proxblox stopped unexpectedly. Look at Your hosts before you try again."
 
 # What the scripts and their tools say, and what a person can do about it. The first match counts.
@@ -301,28 +305,28 @@ class Hosts:
     def services(self):
         """What this account offers, in the page's order. Asked once per start."""
         if self.hub.practice:
-            return [(s, name) for s, name in SERVICES.items() if s != NOT_HERE]
+            return [(s, name) for s, name in SERVICES.items() if s not in NOT_HERE]
         if not self.offered:
             try:
                 names = json.loads(self.hub.ask("/api/infra/v1/applications"))["results"]["applications"]
                 self.offered = [(s, SERVICES.get(s, s)) for s in sorted(names, key=lambda s: list(SERVICES).index(s) if s in SERVICES else 99)
-                                if re.fullmatch(r"[a-z0-9_]{1,40}", s) and s != NOT_HERE]
+                                if re.fullmatch(r"[a-z0-9_]{1,40}", s) and s not in NOT_HERE]
             except (ValueError, TypeError, KeyError):
-                return [(s, name) for s, name in SERVICES.items() if s != NOT_HERE]
+                return [(s, name) for s, name in SERVICES.items() if s not in NOT_HERE]
         return self.offered
 
     def state(self):
         with self.lock:
             jobs = [dict(job) for job in self.jobs]
         for job in jobs:
-            if job.get("office") and job["state"] == "failed":
+            if (job.get("office") or job.get("demo")) and job["state"] == "failed":
                 try:
-                    job["recorded"] = bool(self.office_records(job))
+                    job["recorded"] = bool(self.demo_records(job) if job.get("demo") else self.office_records(job))
                 except Refused:
                     job["recorded"] = True
         done = next((j["times"] for j in reversed(jobs) if j["kind"] == "build" and j["state"] == "done" and len(j["times"]) == 5
                      and all(t[1] for t in j["times"])), None)
-        return dict(setup=self.setup(), services=self.services(), names=SERVICES, jobs=jobs, now=time.time(),
+        return dict(setup=self.setup(), services=self.services(), names=SERVICES, sizes=SIZES, jobs=jobs, now=time.time(),
                     usual=[max(1, round(t[1] - t[0])) for t in done] if done else USUAL)
 
     def rename(self):
@@ -401,7 +405,7 @@ class Hosts:
         owner = self.hub.owner()
         services = body.get("services")
         offered = dict(self.services())
-        if isinstance(services, list) and NOT_HERE in services:
+        if isinstance(services, list) and "orpheus" in services:
             raise Refused(explain("runs only on NIOS appliances") + " Leave it out.", "services")
         if not isinstance(services, list) or not services or not all(isinstance(s, str) and s in offered for s in services):
             raise Refused("Tick at least one service.", "services")
@@ -411,9 +415,21 @@ class Hosts:
         name = field(body, "name", r"[A-Za-z0-9-]{1,63}", True)
         if name and not re.fullmatch(re.escape(owner) + r"-[A-Za-z0-9]+", name):
             raise Refused("Start the name with %s- and then use only letters and digits." % owner, "name")
+        if "demo" in body:
+            demo = body["demo"]
+            if not isinstance(demo, dict):
+                raise Refused("Give a demo name and region.")
+            if "dns" not in services:
+                raise Refused("A demo needs DNS.", "services")
+            if name and not re.fullmatch(re.escape(owner) + r"-[0-9]+", name):
+                raise Refused("For a demo, use %s- followed by digits." % owner, "name")
+            extra["demo"] = dict(name=field(demo, "name", DEMO_NAME), region=field(demo, "region", REGION))
+            self.demo_free(extra["demo"])
         size = {}
-        for key, low, high, what in (("cores", 3, 64, "processors"), ("memory", 4, 256, "GB of memory"), ("disk", 64, 2048, "GB of disk")):
-            value = field(body, key, r"[0-9]{1,4}", True) or str(low)
+        start = SIZES.get(alone, MINIMUM)
+        for key, high, what in (("cores", 64, "processors"), ("memory", 256, "GB of memory"), ("disk", 2048, "GB of disk")):
+            low = MINIMUM[key]
+            value = field(body, key, r"[0-9]{1,4}", True) or str(start[key])
             if not low <= int(value) <= high:
                 raise Refused("Use %d to %d %s." % (low, high, what), key)
             size[key] = int(value)
@@ -422,12 +438,18 @@ class Hosts:
         self.check_free(name or shown)
         return self.add(kind="build", request=request, name=name, shown=shown, services=sorted(set(services), key=list(offered).index), **size, **extra)
 
+    def demo_free(self, demo):
+        if any(j.get("demo", {}).get("name") == demo["name"] for j in self.active()):
+            raise Refused("That demo is being built already. Check Hosts.", "name")
+
     def office_runs(self):
         try:
             folder = self.root / "runs"
             for path in folder.iterdir() if folder.exists() else ():
                 if path.name.startswith("office-") and path.suffix == ".json":
                     run = json.loads(path.read_text())
+                    if isinstance(run, dict) and "job" not in run and run.get("run") == path.stem and "names" in run:
+                        continue  # a demo named office or office-...
                     if run["job"] != "office" or not isinstance(run["made"], list) or not run["status"]:
                         raise ValueError
                     if run["run"] != path.stem or not isinstance(run["server"], str) or not all(isinstance(obj, dict) for obj in run["made"]):
@@ -504,8 +526,15 @@ class Hosts:
     def office_command(self, job, action, *extra):
         args = ["office", action, "--json", "--server=" + (job["name"] or job.get("shown", ""))]
         args += ["--" + k + "=" + v for k, v in job["office"].items()]
-        code, output = self.script(job, [*args, *extra], NIOSX_OFFICE_JOB=job["id"],
-                                   NIOSX_KEY_HASH=hashlib.sha256(self.hub.credential().encode()).hexdigest())
+        return self.portal_command(job, [*args, *extra], NIOSX_OFFICE_JOB=job["id"])
+
+    def demo_command(self, job, action):
+        args = ["demo", action, "--json", "--name=" + job["demo"]["name"], "--region=" + job["demo"]["region"]]
+        args += ["--look"] if action == "plan" else ["--server=" + job["name"], "--no-prove"]
+        return self.portal_command(job, args, NIOSX_DEMO_JOB=job["id"])
+
+    def portal_command(self, job, args, **env):
+        code, output = self.script(job, args, **env, NIOSX_KEY_HASH=hashlib.sha256(self.hub.credential().encode()).hexdigest())
         try:
             rows = [json.loads(line) for line in output.splitlines()]
             if not all(isinstance(row, dict) for row in rows):
@@ -514,9 +543,10 @@ class Hosts:
             raise Failed("Could not read the answer. Check Undo before trying again.")
         if not code and rows and rows[-1].get("done") and rows[-1].get("ok"):
             return rows[-1]
-        why = next((r["text"] for r in rows if r.get("state") == "fail"), "Check Undo and try again.")
+        why = next((r["text"] for r in rows if r.get("state") == "fail" and isinstance(r.get("text"), str)), "Check Undo and try again.")
+        why = why.partition(" Check it with ./niosx")[0]
         if "unexpected error" in why or "./niosx" in why or "--" in why:
-            why = "Check the office in Undo before trying again."
+            why = "Check the %s in Undo before trying again." % args[0]
         raise Failed(why)
 
     def office_turn(self, job, what):
@@ -533,6 +563,45 @@ class Hosts:
                     raise
             self.wake.wait(self.pause)
             self.wake.clear()
+
+    def demo_records(self, job):
+        saved = []
+        folder = self.root / "runs"
+        try:
+            for path in folder.iterdir() if folder.exists() else ():
+                if path.suffix == ".json":
+                    run = json.loads(path.read_text())
+                    if not isinstance(run, dict) or run.get("run") != path.stem or not run.get("status"):
+                        raise ValueError
+                    if run.get("demo_job") == job["id"] and run["status"] != "cleared":
+                        saved.append(run)
+        except (ValueError, OSError):
+            raise Refused("Could not read the saved demos. Check Undo before trying again.")
+        return saved
+
+    def make_demo(self, job):
+        saved = self.demo_records(job)
+        why = "This demo was started earlier."
+        if not saved:
+            try:
+                self.demo_command(job, "build")
+                why = "Could not confirm the demo. Check Undo before trying again."
+            except Failed as error:
+                why = str(error)
+            saved = self.demo_records(job)  # the answer can be lost after the last write
+        if len(saved) == 1 and saved[0]["status"] == "built":
+            self.put(job, run=saved[0]["run"])
+            return
+        if saved:
+            raise Refused(why + " Undo it, then try again.")
+        raise Failed(why)
+
+    def do_demo(self, job):
+        self.step(job, 5)
+        try:
+            self.office_turn(job, self.make_demo)
+        except (Failed, Refused) as error:
+            raise Failed("The host is ready. " + str(error))
 
     def office_records(self, job):
         """What this job has made that is not undone."""
@@ -724,6 +793,8 @@ class Hosts:
         old = body.get("old") is True
         if "confirm" in body:
             held = self.take(body)
+            if any(j["vmid"] == vmid for j in self.active()):
+                raise Refused("Proxblox is still working on that host.")
             return self.add(kind="remove", name=held["name"], vmid=vmid, plan=held["code"], services=held["services"])
         row = self.mine(vmid)
         if old and row["name"] != body.get("name"):
@@ -765,6 +836,10 @@ class Hosts:
         job = self.job(body)
         if job["kind"] == "build" and job["state"] == "failed" and not job.get("host_ready"):
             self.check_free(job["name"], job)
+        if job.get("demo"):
+            self.demo_free(job["demo"])
+            if job["vmid"] and any(j["vmid"] == job["vmid"] for j in self.active()):
+                raise Refused("Proxblox is still working on that host.")
         with self.lock:
             job = self.job(body)
             if job["state"] != "failed" or job["id"] in self.replacing:
@@ -838,8 +913,11 @@ class Hosts:
         return code, output
 
     def do_build(self, job):
+        finish = self.do_demo if job.get("demo") else self.do_office
         if job.get("host_ready"):
-            return self.do_office(job)
+            return finish(job)
+        if job.get("demo") and not job["vmid"]:
+            self.office_turn(job, lambda job: self.demo_command(job, "plan"))
         if job.get("office") and not job["vmid"]:
             self.office_turn(job, lambda job: self.office_command(job, "plan", "--before-host"))
         record = self.pending / ("%s.json" % job["vmid"])
@@ -852,11 +930,11 @@ class Hosts:
             code, output = self.script(job, ["check", job["vmid"], "--finish"], each=lambda line: self.follow(job, line), NIOSX_KEEP_PENDING="1")
             if "READY %s\n" % job["vmid"] in output:
                 self.step(job, None)
-                if job.get("office"):
+                if job.get("office") or job.get("demo"):
                     self.put(job, host_ready=True)
                     if job.get("host_ready"):
                         record.unlink(missing_ok=True)
-                    return self.do_office(job)
+                    return finish(job)
                 self.put(job, state="done", ended=time.time())
                 if job["state"] != "done":
                     raise Failed("")        # stopping: not saved, so the record stays and the next start looks again
