@@ -79,7 +79,7 @@ def json_lines(out, ok):
     for s in steps:
         same(sorted(s), ["id", "state", "step", "text"], "step line keys")
         assert s["state"] in ("start", "ok", "fail", "skip") and s["step"] and s["text"], s
-    same(sorted(k for k in last if k != "check"), ["done", "ok", "run"], "final line keys")
+    same(sorted(k for k in last if k != "check" and (k != "unconfirmed" or last["ok"])), ["done", "ok", "run"], "final line keys")
     same((last["done"], last["ok"]), (True, ok), "final line")
     assert "check" not in last or re.fullmatch(r"[0-9a-f]{16}", last["check"]), "check: %r" % last
     return steps, last

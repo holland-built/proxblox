@@ -1,3 +1,10 @@
+# 1.5.0
+
+- New branch office: one press makes a host with its own network, DHCP range and DNS zone, on a new host or on one you have. Undo removes the network, DHCP and DNS again.
+- Clear old hosts: see which of your hosts have been off for a week and are used by nothing, tick the ones to remove, or keep them out of the list. Hosts that are off but still used are shown with what uses them.
+- When Undo cannot find something it asked the Portal for, you can now say it was never made, and undo the rest.
+- After you remove a host, Build it again fills in the form with the same name and services.
+
 # 1.4.0
 
 - Build a host is the first page: pick a name and services, and Proxblox makes the server on your Proxmox and joins it to the Portal.

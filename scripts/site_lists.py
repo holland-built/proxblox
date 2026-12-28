@@ -171,9 +171,11 @@ def clear(m, c):
             m.say("list", "skip" if c.dry_run else "ok",
                   ("Would forget" if c.dry_run else "Forgot") + " the unconfirmed change. No list was changed.")
             return True, c.run
+        lost = [dict(text="list " + name, mark=run["run"])]
         missing = ("The change was not confirmed. Check again later. Only if you know it never landed, "
                    "repeat clear with --forget " + run["run"])
         if not row and not entry["confirmed"]:
+            m.FINAL["unconfirmed"] = lost
             raise m.Stop(missing)
         if row:
             if row.get("description") != entry["description"]:
@@ -188,6 +190,7 @@ def clear(m, c):
                 text = "list " + name
             else:
                 if not remove and not entry["confirmed"]:
+                    m.FINAL["unconfirmed"] = lost
                     raise m.Stop(missing)
                 text = "%d domains from %s" % (len(remove), name)
             if c.dry_run:

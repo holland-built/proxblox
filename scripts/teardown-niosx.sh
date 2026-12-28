@@ -288,6 +288,11 @@ fi
 PLAN=$(python3 -c 'import hashlib,sys; print(hashlib.sha256("|".join(sys.argv[1:]).encode()).hexdigest()[:32])' \
          "$VMID" "$B_ID" "$B_HOST" "$MAC" "$VM_GONE" "$CSP_ID" "$CSP_POOL" "$CSP_NAME" "$SERVICE_IDS" "$STATE_RES")
 
+if [ "${NIOSX_ONLY_OFF:-}" = 1 ] && [ "$VM_GONE" = 0 ] && [ "$VM_STATUS" != stopped ]; then
+  echo "!! machine is no longer stopped" >&2
+  exit 3
+fi
+
 # nothing to do at all? (With a record or a journal the seed disk may still be there.)
 if [ "$VM_GONE" = "1" ] && [ "$N_MATCH" = "0" ] && [ -z "$STATE_RES" ] && [ -z "$JSON_POOL" ] &&
    [ -z "$B_ID" ] && [ ! -f "$JOURNAL" ]; then
@@ -362,6 +367,17 @@ json.dump(dict(zip(["vmid","pve","label","mac","csp_id","pool","plan","services"
 TDPLAN=$(mktemp -d "${TMPDIR:-/tmp}/niosx-plan.XXXXXX")
 trap 'rm -rf "$TDPLAN"' EXIT; trap 'exit 1' HUP INT TERM
 
+# Every step on the VM starts with the check that it is still the same machine,
+# in the same script and with our own allocation locked out.
+on_vm() {
+  { printf '%s\n' 'set -eu' 'mkdir -p /etc/niosx; exec 9>/etc/niosx/.vmid.lock; flock 9' "$GUARD"; cat; } | ssh "$PVE" "$PVE_SUDO bash -s"
+}
+# For a removal that is only meant for a machine that is off: is it still? Asked again right before each thing that goes.
+still_off() {
+  if [ "${NIOSX_ONLY_OFF:-}" != 1 ] || [ "$VM_GONE" = 1 ]; then return 0; fi
+  echo "qm status $VMID | grep -q stopped" | on_vm || { echo "!! machine is no longer stopped$1" >&2; exit 3; }
+}
+
 # A. services — scoped apply; refuse if the plan touches anything else
 if [ -n "$STATE_RES" ] || { [ -n "$JSON_POOL" ] && [ "$AGAIN" = 0 ]; }; then
   echo ">> removing services for $LABEL"
@@ -419,6 +435,7 @@ print("\n".join(bad))' "$LABEL" "$EXPECT"); then
     echo "   Run 'tofu plan' yourself; your state has drifted." >&2; exit 3
   fi
   trap 'rm -rf "$TDPLAN"' EXIT
+  if ! (still_off ""); then mv "$JSON.bak" "$JSON"; exit 3; fi
   if ! tofu apply -input=false "$TDPLAN/td.plan"; then
     echo "!! tofu apply failed part-way. $JSON already has $LABEL removed —" >&2
     echo "   re-run this teardown to finish, or run 'tofu plan' in $TF" >&2
@@ -437,12 +454,6 @@ if [ -n "$B_ID" ] && [ -n "$CSP_ID" ]; then
   [ -z "$LEFT" ] || { echo "!! services are still on this host — stopped before touching the VM" >&2; exit 3; }
 fi
 
-# Every step on the VM starts with the check that it is still the same machine,
-# in the same script and with our own allocation locked out.
-on_vm() {
-  { printf '%s\n' 'set -eu' 'mkdir -p /etc/niosx; exec 9>/etc/niosx/.vmid.lock; flock 9' "$GUARD"; cat; } | ssh "$PVE" "$PVE_SUDO bash -s"
-}
-
 # B. stop the VM BEFORE deleting the CSP record, so it cannot re-enrol
 if [ "$VM_GONE" = "0" ] && [ "$VM_STATUS" != "stopped" ]; then
   echo ">> stopping VM $VMID"
@@ -451,6 +462,8 @@ qm stop $VMID --timeout 60 >/dev/null 2>&1 || true
 for i in \$(seq 1 30); do qm status $VMID | grep -q stopped && exit 0; sleep 2; done; exit 1
 EOF
 fi
+
+still_off " after its services went"
 
 # C. delete the CSP host
 if [ -n "$CSP_ID" ]; then

@@ -209,6 +209,14 @@ def strangers(obj, oid, ours, found):
     whenever it was added."""
     inside = [r for child, field in INSIDE.get(obj["kind"], [])
               for r in every("what is inside " + obj["text"], DDI + child, _filter='%s=="%s"' % (field, oid))]
+    if obj["kind"] == "ipam/ip_space" and obj.get("mark", "").startswith("office-"):
+        # The office host itself can acquire this space automatically. Never detach a host.
+        for child, field in (("ipam/range", "space"), ("ipam/address", "space"), ("dhcp/fixed_address", "ip_space")):
+            for row in every("what uses " + obj["text"], DDI + child, _filter='%s=="%s"' % (field, oid)):
+                if (child == "ipam/address" and row.get("parent") in ours and not row.get("names") and not row.get("comment")
+                        and row.get("usage") in (["IPAM NETWORK"], ["IPAM BROADCAST"])):
+                    continue
+                inside.append(row)
     if obj["kind"] == "ipam/subnet":
         # Fixed DHCP reservations can exist independently of IPAM address entries.
         network = ipaddress.ip_network((found["address"], int(found["cidr"])))
@@ -293,12 +301,22 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
                 if len(found) > 1:
                     raise Stop("%s may be left in the Portal: %d objects carry its tag." % (text, len(found)))
                 if not found:       # a create that timed out can still land: wait for it
+                    FINAL["unconfirmed"] = [dict(text=text, mark=obj["mark"])]
                     raise Stop("%s may be left in the Portal: its create got no clear answer and there is no sign "
                                "of it yet. Run clear again later. Only if you know it was never made: ./niosx %s "
                                "clear --run %s --forget %s" % (text, job or "demo", c.run, obj["mark"]))
                 oid = found[0]["id"]
                 ours.add(oid)
+            if job == "office" and not re.fullmatch(re.escape(obj["kind"]) + "/[A-Za-z0-9_-]+", oid):
+                raise Stop("Could not confirm the identity of %s. Check it in the Portal." % text)
             found = held(obj, oid, tag) if oid else None
+            if job == "office" and found is not None:
+                if found.get("id") != oid:
+                    raise Stop("The Portal returned a different item for %s. Check it there." % text)
+                if obj["kind"] == "ipam/ip_space":
+                    users = every("hosts using " + text, DDI + "dhcp/host", _filter='ip_space=="%s"' % oid)
+                    if any(not h.get("id") or h["id"] != run["dhcp_host"] or h.get("name") != run["server"] for h in users):
+                        raise Stop("Another host uses %s. It was left alone." % text)
             inside = strangers(obj, oid, ours, found) if found else []
             if inside:
                 names = list(inside.values())
@@ -314,6 +332,8 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
             code = portal("DELETE", DDI + oid)[0]
             if code not in (200, 204, 404):
                 why = "%s was not removed (the Portal answered %s)." % (text, code or "nothing")
+            elif job == "office" and portal("GET", DDI + oid)[0] != 404:
+                why = "Could not confirm that %s is gone. Check Undo again." % text
         if why:
             say(step, "fail", why + " Nothing older was touched.", oid)
             return False, c.run
@@ -392,7 +412,11 @@ def finish(parse, commands, writes, busy):
     except (Exception, KeyboardInterrupt) as e:
         say("check", "fail", words(e))
         code = 2 if isinstance(e, Usage) else 1
+        lost = FINAL.get("unconfirmed")
         FINAL.clear()
+        if lost:
+            FINAL["unconfirmed"] = lost
     if JSON_OUT:
-        print(json.dumps(dict({"done": True, "ok": ok, "run": run}, **(FINAL if ok or "ready" in FINAL else {}))))
+        more = FINAL if ok or "ready" in FINAL else {k: v for k, v in FINAL.items() if k == "unconfirmed"}
+        print(json.dumps(dict({"done": True, "ok": ok, "run": run}, **more)))
     sys.exit(0 if ok else code)

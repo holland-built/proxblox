@@ -7,12 +7,14 @@ import os
 from portal import DDI, FINAL, RUNS, Stop, account, clear, held, load, rows, save, say, strangers
 
 
-MAKES = ("one", "bulk", "network", "zone")      # the others only change what is there
+MAKES = ("one", "bulk", "office", "network", "zone")      # the others only change what is there
 
 
 def describe(run):
     """What one run did, in a few words for a list."""
     job, texts = run.get("job"), [o["text"] for o in run["made"]]
+    if job == "office":
+        return "%s office on %s, %s and %s" % (run["name"], run["server"], run["block"], run["zone"])
     if job == "bulk" and len(texts) > 1:
         return "%d items, such as %s" % (len(texts), texts[0])
     if job == "zone":

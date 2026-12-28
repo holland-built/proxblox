@@ -11,7 +11,7 @@ mkdir -p "$stage/scripts" "$stage/terraform" "$stage/hub-app/web"
 cp hub-app/Dockerfile hub-app/.dockerignore niosx "$stage/"
 cp terraform/*.tf terraform/.terraform.lock.hcl "$stage/terraform/"
 cp -R hub-app/bin hub-app/practice-bin "$stage/hub-app/"
-cp scripts/{deploy,check,teardown,list,probe}-niosx.sh scripts/{add-services.sh,lib.sh,portal.py,demo-niosx.py,change-niosx.py,site_network.py,site_lists.py,site_retag.py,site_retire.py,site_end.py,site_move.py,move_ha_group.py,demo-template.json} "$stage/scripts/"
+cp scripts/{deploy,check,teardown,list,probe}-niosx.sh scripts/{add-services.sh,lib.sh,portal.py,old-niosx.py,demo-niosx.py,change-niosx.py,site_network.py,site_office.py,site_lists.py,site_retag.py,site_retire.py,site_end.py,site_move.py,move_ha_group.py,demo-template.json} "$stage/scripts/"
 cp hub-app/{server.py,hosts.py,practice.py,practice_host.py,icon.svg} "$stage/hub-app/"
 for file in index.html app.js style.css inter.woff2; do
   if [ -f "hub-app/web/$file" ]; then cp "hub-app/web/$file" "$stage/hub-app/web/"; fi

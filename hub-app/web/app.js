@@ -178,13 +178,14 @@ async function lines(path, body = {}) {
     }
     if (!last.ok && !(path === 'check' && last.demo)) {
         const faults = rows.filter(row => row.state === 'fail').map(row => row.text)
-        throw Object.assign(Error(last.text || plain(faults) || 'Could not finish. Look at Undo before you try again.'), {rows})
+        throw Object.assign(Error(last.text || plain(faults) || 'Could not finish. Look at Undo before you try again.'), {rows, unconfirmed: last.unconfirmed})
     }
     return {...last, rows}
 }
 
 // The command line names its own commands. Here there are buttons.
 const human = text => text.replace(/ Run clear again later\. Only if.*$/s, ' Try Undo again later.')
+    .replace(/ Only if you know it never landed.*$/s, '')
     .replace(/run clear again\.$/, 'undo it again.').replace(/Run clear again in/, 'Undo it again in').replace(/ Run plan again\.$/, ' See the plan again.')
     .replace(/^These --subnet values are not on that source: (.*?)\. .*$/, 'Not on the server you move from: $1.')
     .replace(/ Say which with --space\./, ' Proxblox cannot tell which one you mean.').replace(/Choose fewer with --subnet.*$/, 'Name fewer under “Only these networks”.')
@@ -202,7 +203,7 @@ function plain(faults) {
 }
 
 // ---- pages ----
-const PAGES = {hosts, proxmox, demos, all, new: newDemo, demo: run => show(run), change, 'old-zone': oldZone, undo, name: rename}
+const PAGES = {hosts, office, old, proxmox, demos, all, new: newDemo, demo: run => show(run), change, 'old-zone': oldZone, undo, name: rename}
 
 async function start() {
     state = await json('state')
@@ -219,18 +220,20 @@ async function start() {
 
 async function visit() {
     const [page = '', ...rest] = location.hash.slice(2).split('/')
+    const watchingOffice = state.busy && state.owner && ['', 'hosts'].includes(page) && (await json('hosts')).jobs.some(j => j.office && underway(j))
+    if (watchingOffice) state.busy = false
     if (state.busy) {
         screen('A job is running')
         main.append(element('p', 'Wait for it to finish, then look again.'), button('Look again', start, ''))
         return
     }
     const name = state.owner && Object.hasOwn(PAGES, page) ? page : state.owner ? 'hosts' : 'name'
-    const tab = ['change', 'old-zone'].includes(name) ? 'change' : name === 'undo' ? 'undo' : name === 'name' ? '' : ['hosts', 'proxmox'].includes(name) ? 'hosts' : 'demos'
+    const tab = ['change', 'old-zone'].includes(name) ? 'change' : name === 'undo' ? 'undo' : name === 'name' ? '' : ['hosts', 'office', 'old', 'proxmox'].includes(name) ? 'hosts' : 'demos'
     for (const item of nav.children) {
         if (item.hash === '#/' + tab) item.setAttribute('aria-current', 'page')
         else item.removeAttribute('aria-current')
     }
-    await load()
+    if (!watchingOffice) await load()
     await PAGES[name](...rest)
 }
 
@@ -292,13 +295,13 @@ async function hosts() {
     }
     const form = hostForm()
     const goes = element('p', ['Goes on ', element('b', setup.address), '. ', link('Proxmox settings', 'proxmox')], 'soft goes')
-    left.append(form, goes)
+    left.append(form, goes, element('p', link('New branch office', 'office'), 'goes'))
     // The news line stays in place, so that a screen reader hears it change.
     const news = element('p', '', 'news ok')
     news.role = 'status'
     const jobs = element('div')
     const rows = element('div', element('p', 'Reading your hosts…', 'soft'))
-    layout.append(group('building', news, jobs), group('mine', element('h2', 'Your hosts'), rows))
+    layout.append(group('building', news, jobs), group('mine', group('actions', element('h2', 'Your hosts'), link('Clear old hosts', 'old')), rows))
     // The list changes when a job ends, and when a new machine gets its number.
     const stage = () => info.jobs.map(job => job.vmid + underway(job)).join()
     let shape, seen = stage()
@@ -311,6 +314,15 @@ async function hosts() {
             if (at) news.focus()
             const done = info.jobs.filter(job => job.state === 'done' && info.now - job.ended < 120).at(-1)
             news.textContent = !done ? '' : done.kind === 'build' ? done.name + ' is ready.' + (done.text ? ' ' + done.text : '') : done.name + (done.kind === 'remove' ? ' is removed.' : ' is on.')
+            if (done?.office) news.replaceChildren(done.office.name + ' office is ready. ', link('Undo', 'undo'))
+            if (done?.kind === 'remove') {
+                news.replaceChildren(...info.jobs.filter(job => job.kind === 'remove' && job.state === 'done' && info.now - job.ended < 120)
+                    .map(job => element('span', [element('span', job.name + ' is removed.'), button('Build it again', async () => {
+                        kept.set('host', {name: job.name, services: job.services})
+                        await hosts()
+                        focusAfter = find('input[name=name]')
+                    }, 'quiet', job.name)], 'actions')))
+            }
             shape = now
         }
         for (const node of jobs.querySelectorAll('[data-job]')) clockOf(node, info.jobs.find(job => job.id === node.dataset.job))
@@ -318,7 +330,7 @@ async function hosts() {
     async function list() {
         listed = await json('host-list')
         if (!rows.isConnected) return
-        const building = info.jobs.filter(job => job.kind === 'build' && job.state !== 'done' && !job.built).map(job => job.vmid)
+        const building = info.jobs.filter(job => job.kind === 'build' && job.state !== 'done' && !job.built && !job.host_ready).map(job => job.vmid)
         const found = listed.hosts.filter(row => !row.vmid || !building.includes(row.vmid))
         rows.replaceChildren(...(listed.problem ? [element('p', listed.problem, 'bad')] : []),
             ...(found.length ? [table(['Host', 'State', 'Services', 'Address', 'Demo on it', ''], found.map(hostRow))] : listed.problem ? [] : [element('p', 'You have no hosts yet.', 'soft')]),
@@ -344,6 +356,82 @@ function suggest(form) {
     const {name} = form.elements
     if (!listed.next || kept.get('host')?.name !== undefined || document.activeElement === name && name.value) return
     name.value = name.dataset.next = state.owner + '-' + listed.next
+}
+
+function officeRange(value) {
+    const match = value.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\/(1[6-9]|2[0-7])$/)
+    if (!match) return
+    const parts = match[1].split('.').map(Number)
+    const base = parts.reduce((n, byte) => n * 256 + byte, 0)
+    const size = 2 ** (32 - Number(match[2]))
+    if (parts.some(n => n > 255) || base % size || parts.join('.') !== match[1]) return
+    const ip = n => [24, 16, 8, 0].map(bits => (base + n) >>> bits & 255).join('.')
+    const low = Math.floor(size * 100 / 256), high = Math.floor(size * 199 / 256)
+    return [ip(low) + ' to ' + (size <= 256 ? '.' + ip(high).split('.').at(-1) : ip(high)), high - low + 1]
+}
+
+async function office(id) {
+    clearTimeout(timer)
+    const {hosts: available, next, problem} = await json('host-list')
+    if (problem || !next) throw Error(problem || 'Set up Proxmox on the Hosts page first.')
+    const options = await json('office-options', {})
+    const shown = state.owner + '-' + next
+    const key = 'office/' + (id || '')
+    const {setup, jobs} = await json('hosts')
+    const previous = id && jobs.find(job => job.id === id)
+    if (id && !previous?.office) throw Error('That job is no longer listed. Start again from Hosts.')
+    if (previous && !kept.has(key)) kept.set(key, {...previous.office, server: previous.host_ready ? previous.name : '', typed: true})
+    let typed = kept.get(key)?.typed
+    screen('New branch office')
+    const left = element('section', main.firstChild, 'left')
+    const list = element('ul', '', 'office-list')
+    list.setAttribute('aria-live', 'polite')
+    const form = makeForm(key, [
+        {name: 'name', label: 'Office name'},
+        {name: 'server', label: 'Host', options: [['', 'Build a new one, ' + shown]], hint: 'Or pick one of yours that is on.'},
+        {name: 'network', label: 'Network', value: options.network, hint: 'Picked for you. Type another if you like.'},
+        {name: 'zone', label: 'DNS zone'}], 'Build branch office', async values => {
+        if (values.server === undefined) throw Object.assign(Error('Pick a host that is on and runs DNS and DHCP.'), {field: 'server'})
+        const same = JSON.stringify(values)
+        if (sent.body !== same) sent = {body: same, id: Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')}
+        await json('host-office', {...values, shown, request: sent.id, ...(id ? {replaces: id} : {})})
+        sent = {}
+        listed = null
+        kept.delete(key)
+        history.pushState(null, '', '#/hosts')
+        await hosts()
+        focusAfter = find('.building h2') || focusAfter
+    })
+    const {name, server, network, zone} = form.elements
+    for (const host of available) {
+        const missing = ['dns', 'dhcp'].filter(service => !host.services.includes(service))
+        const reason = !host.on ? 'off' : host.state !== 'online' ? 'not online' : missing.length ? 'no ' + and(missing).toUpperCase() : ''
+        const option = new Option(host.name + (reason ? ' (' + reason + ')' : ''), host.name)
+        option.disabled = !!reason
+        server.add(option)
+    }
+    server.value = kept.get(key)?.server || ''
+    function describe(event) {
+        if (event?.target === zone) typed = true
+        const short = slug(name.value)
+        if (!typed) zone.value = short ? short + '.' + options.parent : ''
+        const host = server.value || shown
+        const range = officeRange(network.value)
+        const row = (label, value, detail, time = '') => element('li', [element('span', label),
+            element('span', [element('b', value || '—', ['Network', 'DHCP'].includes(label) ? 'num' : ''), element('span', detail, 'soft')]),
+            element('span', time, 'soft')])
+        list.replaceChildren(
+            row('Host', host, server.value ? 'Already on, runs DNS and DHCP' : 'New server on ' + setup.address + ', with DNS and DHCP', server.value ? '' : '10 to 15 min'),
+            row('Network', network.value, name.value ? 'Named ' + name.value + ' office' : ''),
+            row('DHCP', range?.[0], range ? range[1] + ' addresses, handed out by ' + host : 'Use the first address and a size from /16 to /27.'),
+            row('DNS', zone.value, 'Answered by ' + host + ', with names for the router, the printer and the file server'))
+        if (event) kept.set(key, {...kept.get(key), zone: zone.value, typed})
+    }
+    form.addEventListener('input', describe)
+    describe()
+    left.append(element('p', 'A host with its own network, DHCP and DNS, made in one go.', 'soft'), form)
+    main.append(group('two', left, group('mine office', element('h2', 'What you get'), list,
+        element('p', 'The network, DHCP and DNS take a few seconds once the host is ready. Undo removes those three. The host stays until you remove it.', 'soft'))))
 }
 
 function hostForm() {
@@ -411,10 +499,10 @@ const jobAct = (label, path, job, style) => button(label, async () => {
 }, style, job.name || 'the new host')
 
 function jobBlock(job) {
-    const name = job.name || 'A new host'
+    const name = job.office ? job.office.name + ' office' : job.name || 'A new host'
     const failed = job.state === 'failed', waits = job.state === 'queued'
-    const title = element('h2', name + (failed ? {build: job.built ? ' is built, with one step left' : ' is not finished', start: ' did not start', remove: ' is not removed'}[job.kind] :
-        waits ? ' waits for its turn' : {build: ' is being built', start: ' is being turned on', remove: ' is being removed'}[job.kind]))
+    const title = element('h2', name + (failed ? {office: ' is not finished', build: job.built && !job.host_ready ? ' is built, with one step left' : ' is not finished', start: ' did not start', remove: ' is not removed'}[job.kind] :
+        waits ? ' waits for its turn' : {office: ' is being built', build: ' is being built', start: ' is being turned on', remove: ' is being removed'}[job.kind]))
     title.tabIndex = -1
     const block = element('section', title)
     block.dataset.job = job.id
@@ -423,25 +511,29 @@ function jobBlock(job) {
         why.role = 'alert'
         block.append(why)
     } else block.append(element('p', '', 'soft left-over'))
-    if (job.kind === 'build' && !waits) {
+    if ((job.kind === 'build' || job.office) && !waits) {
         const at = job.times.findIndex(([, end]) => !end)
-        block.append(element('ol', [...STEPS, 'Start ' + and(names(job.services))].map((text, n) =>
+        const steps = job.kind === 'build' ? [...STEPS, 'Start ' + and(names(job.services))] : []
+        if (job.office) steps.push('Network, DHCP and DNS')
+        block.append(element('ol', steps.map((text, n) =>
             element('li', [element('span', text), element('span', '', 'num')], job.times[n]?.[1] && n !== at ? 'past' : n === at ? failed ? 'stopped' : 'now' : '')), 'steps'))
     }
-    if (failed) block.append(group('actions', jobAct('Try again', 'host-again', job, ''),
-        ...(job.kind !== 'start' && job.vmid ? [button('Remove', () => remove(job), 'quiet', name)] : []),
-        ...(job.kind === 'build' && job.vmid ? [] : [jobAct('Close', 'host-dismiss', job, 'quiet')])))
+    if (failed) block.append(group('actions',
+        job.recorded ? link('Undo', 'undo') : jobAct('Try again', 'host-again', job, ''),
+        ...(job.office && !job.recorded && (job.host_ready || !job.vmid) ? [link('Correct office', 'office/' + job.id)] : []),
+        ...(job.kind !== 'start' && job.vmid && !job.host_ready ? [button('Remove', () => remove(job), 'quiet', name)] : []),
+        ...(job.kind === 'build' && job.vmid && !job.host_ready ? [] : [jobAct('Close', 'host-dismiss', job, 'quiet')])))
     else if (waits && !job.times.length) block.append(jobAct('Cancel', 'host-dismiss', job, 'quiet'))
     return block
 }
 
 // Only the times change between two looks, so nothing a person is about to press moves.
 function clockOf(block, job) {
-    if (job.kind === 'build' && job.state !== 'queued') {
+    if ((job.kind === 'build' || job.office) && job.state !== 'queued') {
         let left = 0, late = ''
         block.querySelectorAll('.num').forEach((node, n) => {
             const [start, end] = job.times[n] || []
-            const usual = info.usual[n]
+            const usual = job.kind === 'office' || n === 5 ? 10 : info.usual[n]
             if (end) node.textContent = took(end - start)
             else if (!start) left += usual
             else if (job.state === 'running') {
@@ -493,6 +585,8 @@ async function remove(row) {
     const plan = await json('host-remove', {vmid: row.vmid})
     if (plan.gone) return go('hosts', element('p', plan.name + ' was already gone, so nothing was removed.', 'ok'))
     if (again) return
+    await load()
+    const offices = made.filter(item => item.job === 'office' && item.server === plan.name)
     const demo = made.find(item => item.job === 'demo' && item.server === plan.name)
     history.pushState(null, '', location.hash)
     screen('Remove ' + plan.name + '?')
@@ -501,12 +595,131 @@ async function remove(row) {
         ...(plan.portal ? ['The host ' + plan.portal + ' in the Portal'] : []),
         ...(plan.services.length ? ['Its services: ' + and(plan.services)] : []),
         ...(plan.machine || plan.portal ? [] : ['What is left of it on Proxmox: its small start disk'])]))
+    if (offices.length) main.append(element('p', 'This host serves ' + and(offices.map(row => row.what + ' office')) +
+        '. The network, DHCP and DNS stay until you undo each office.', 'note'))
     if (plan.dhcp) main.append(element('p', 'It runs DHCP. Devices that get their address from it will lose it.', 'bad'))
     if (demo) main.append(element('p', 'Your demo ' + demo.what + ' asks this host for its live answer. The demo stays, without that answer.', 'note'))
     main.append(group('actions', button('Remove host', async () => {
         await json('host-remove', {vmid: row.vmid, confirm: plan.confirm})
         await go('hosts')
     }, 'primary'), button('Cancel', () => history.back())))
+}
+
+// ---- clear old hosts ----
+async function old() {
+    clearTimeout(timer)
+    screen('Clear old hosts')
+    const loading = element('p', 'Checking which hosts are unused…', 'soft')
+    main.append(loading)
+    let rows, used
+    try {
+        info = await json('hosts')
+        const found = await json('host-old', {})
+        rows = found.hosts
+        used = found.used
+    } catch (error) {
+        loading.replaceWith(button('Try again', old))
+        throw error
+    }
+    loading.remove()
+    const chosen = new Map()
+    const summary = element('span', '', 'soft')
+    summary.role = 'status'
+    const remove = button('Remove hosts', async () => {
+        const hosts = [...chosen.values()].map(({vmid, confirm}) => ({vmid, confirm}))
+        try {
+            await json('host-clear', {hosts})
+        } catch (error) {
+            chosen.clear()
+            draw()
+            throw error
+        }
+        await go('hosts')
+    }, 'primary')
+    const area = group('old')
+    main.append(area)
+
+    function update() {
+        const picked = [...chosen.values()]
+        remove.textContent = picked.length ? 'Remove ' + count(picked.length, 'host') : 'Remove hosts'
+        remove.disabled = !picked.length || picked.some(row => !row.confirm)
+        summary.textContent = !picked.length ? '' : remove.disabled ? 'Checking what will be removed…' :
+            and(picked.map(row => row.name)) + (picked.length === 1 ? ' goes' : ' go') + ' from Proxmox and the Portal.' +
+            (picked.every(row => row.disk) ? ' That frees ' + picked.reduce((sum, row) => sum + row.disk, 0) + ' GB of disk.' : '')
+    }
+
+    function tick(row) {
+        const box = element('input')
+        box.type = 'checkbox'
+        box.checked = chosen.has(row.vmid)
+        box.setAttribute('aria-label', 'Remove ' + row.name)
+        box.onchange = () => work(async () => {
+            focusAfter = box
+            chosen.delete(row.vmid)
+            if (!box.checked) return update()
+            if (chosen.size === 5) {
+                box.checked = false
+                throw Error('Choose up to five hosts at a time. Untick one to choose another.')
+            }
+            const {vmid, name} = row
+            chosen.set(vmid, {...row, confirm: ''})
+            update()
+            try {
+                const plan = await json('host-remove', {vmid, name, old: true})
+                chosen.get(vmid).confirm = plan.confirm
+            } catch (error) {
+                box.checked = false
+                chosen.delete(vmid)
+                throw error
+            } finally {
+                update()
+            }
+        })
+        return element('label', box, 'check')
+    }
+
+    function keep(row) {
+        const {vmid, name} = row
+        return button(row.kept ? 'Show it here again' : 'Keep it', async () => {
+            await json('host-keep', {vmid, name, keep: !row.kept})
+            chosen.delete(vmid)
+            row.kept = !row.kept
+            draw()
+            focusAfter = find('.old summary') || find('h1')
+        }, 'quiet', name)
+    }
+
+    function fields(row) {
+        const actions = row.built ? button('Turn on', async () => {
+            await json('host-start', {vmid: row.vmid})
+            await go('hosts')
+        }, 'quiet', row.name) : element('span', 'Built outside Proxblox. Remove it on Proxmox', 'soft')
+        const date = new Date(row.last * 1000).toLocaleDateString('en-GB', {day: 'numeric', month: 'long'})
+        return [row.built ? tick(row) : ' ', group('', element('b', row.name), element('span', names(row.services).join(', '), 'soft')),
+            count(row.days, 'day'), date, group('actions', actions, keep(row))]
+    }
+
+    function draw() {
+        const show = rows.filter(row => !row.kept)
+        const hidden = rows.filter(row => row.kept)
+        area.replaceChildren()
+        if (show.length) {
+            area.append(element('p', ['These are off, and no network, DNS zone or demo uses them. Tick the ones to remove. ',
+                element('b', 'Removing cannot be undone.')], 'intro'),
+                table(['', 'Host', 'Off for', 'Last on', ''], show.map(fields)), group('actions', remove, summary))
+        } else area.append(element('p', 'No unused hosts. A host shows up here when it has been off for 7 days and nothing uses it.'))
+        if (hidden.length) area.append(element('details', [element('summary', 'Kept: ' + hidden.length),
+            ...hidden.map(row => group('actions', element('b', row.name), keep(row)))]))
+        if (used.length) {
+            const fold = element('details', [element('summary', 'Off, but still used: ' + used.length),
+                ...used.map(row => element('p', [element('b', row.name), ' is in ' + and(row.uses.slice(0, 3)) + (row.uses.length > 3 ? ' and more' : '') +
+                    '. Take it out there in the Portal first.']))])
+            fold.open = !show.length
+            area.append(fold)
+        }
+        update()
+    }
+    draw()
 }
 
 async function proxmox() {
@@ -885,7 +1098,17 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
             error.message = error.message.replace(/\brows? (\d[\d, to]*)/gi, text => text.replace(/\d+/g, n => n - 1).replace(/row/i, 'Line'))
             error.field ||= 'text'
         }
-        throw error
+        const [lost] = error.unconfirmed || []
+        // Undoing a demo also undoes what belongs to it, so ask which of them this one is from.
+        const from = lost && made.find(row => lost.mark === row.run || lost.mark.startsWith(row.run + '-'))
+        if (!from || !clearing) throw error
+        // Without this, one lost answer would keep the rest from ever being undone.
+        screen(title)
+        main.append(element('p', error.message, 'bad'),
+            element('p', 'If you checked in the Portal that ' + lost.text + ' was never made, this removes only its entry from the list.'),
+            group('actions', button('It was never made', () => review({job: from.job, run: from.run, forget: lost.mark}, {title: 'Check the entry', action: 'It was never made', path,
+                done: () => go('undo', element('p', 'The entry is gone. You can undo the rest now.', 'ok'))}), '', lost.text), link('Back to Undo', 'undo')))
+        return
     }
     if (again) return // Back was pressed while the plan was made.
     const {rows, confirm} = plan
@@ -982,6 +1205,7 @@ function told(row) {
     if (row.job === 'move') return ['Networks on another server', (row.state === 'clearing' ? 'Not put back yet: ' : '') + text +
         ({partial: '. Not everything was moved', building: '. This stopped part way'}[row.state] || ''), row.state === 'built' ? 'These networks now get their addresses from the new server.' : '']
     if (row.state !== 'built') return ['Stopped part way', row.what + '. Undo it, then try again.', '']
+    if (row.job === 'office') return ['New branch office', text, 'The network, DHCP and DNS are ready.']
     if (row.job === 'one') {
         const [, name, value] = text.match(/^\S+ (\S+) → (.+)$/) || []
         if (name) return ['A new name', name + ' → ' + value, 'I added ' + name.split('.')[0] + ' a moment ago, and here it is.']
@@ -1005,7 +1229,7 @@ function told(row) {
 
 function summary(row) {
     const [, look] = told(row)
-    const verb = {lists: 'Saved ', zone: 'Copied. New zone: ', retag: '', one: 'Added ', network: 'Added ', bulk: 'Added ', move: ''}[row.job]
+    const verb = {office: 'Built ', lists: 'Saved ', zone: 'Copied. New zone: ', retag: '', one: 'Added ', network: 'Added ', bulk: 'Added ', move: ''}[row.job]
     return row.job === 'bulk' ? 'Added ' + count(row.made, 'item') + '.' : row.job === 'retire' ? look + '.' : verb + look + '.'
 }
 

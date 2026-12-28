@@ -29,6 +29,8 @@ pick. It takes 10 to 15 minutes and you never log in to a console.
 | `./niosx zone retire --run <copy-id> --action disable --check <sum> --word disable` | Turn off the original after checking both zones again |
 | `./niosx retag plan --space lab --tag Team --value west --under 192.0.2.0/24` | Show old and new values on matching address blocks |
 | `./niosx move plan --from old-server --to new-server [--subnet 192.0.2.0/24]` | List the networks and DHCP ranges that would move to another DHCP server or HA pair |
+| `./niosx office plan --name Dallas --server <host> --network 192.0.2.0/24 --zone dallas.example.com` | Show the network, DHCP range and DNS zone a branch office would get on one of your hosts |
+| `./niosx old --json` | Show when each of your hosts was last connected and what uses it |
 | `./niosx zone clear --run <run-id> --dry-run` | Show what clearing that copy would remove |
 | `./niosx bulk plan --file <name>.csv` | Check every row of `changes/<name>.csv` and list what it adds. It adds nothing |
 | `./niosx bulk apply --file <name>.csv --check <sum>` | Add the rows the plan listed |

@@ -42,7 +42,7 @@ assert list(Path("/data").iterdir()) == [Path("/data/practice")]
 if sys.argv[1] == "save":
     call("/api/owner", dict(owner="alex"))
     servers = call("/api/servers", {})[:-1]
-    assert len(servers) == 3
+    assert len(servers) == 6, servers
     server = next(h["server"] for h in servers if h["dns"] and h["state"] == "online")
     run = start(dict(name="sample", region="Europe", server=server))
     lines = call("/api/check", dict(run=run, ask=True))
@@ -52,6 +52,9 @@ if sys.argv[1] == "save":
     clear("zone", copy)
     clear("move", start({"job": "move", "from": "dhcp/ha_group/old", "to": "dhcp/host/903"}))
     call("/api/host-build", dict(services=["dns", "ntp"]))
+    old = call("/api/host-old", {})[0]          # both new pages have their script in the image
+    assert old["hosts"] and old["used"], old
+    assert call("/api/office-options", {})[0]["network"]
     print("3 passed. Offline demo, local DNS, zone copy and DHCP move")
     print("4 passed. Normal user, read-only system")
 elif sys.argv[1] == "replace":

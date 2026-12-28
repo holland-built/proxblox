@@ -26,6 +26,7 @@ objects = json.loads(STORE.read_text()) if STORE.exists() else {
 OFFICES, PAIR, BRANCH = "ipam/ip_space/offices", "dhcp/ha_group/old", "dhcp/host/903"
 for key, value in {
     OFFICES: dict(name="offices"),
+    "ipam/subnet/in-use": dict(space=OFFICES, address="203.0.113.0", cidr=26, name="in-use", dhcp_host="dhcp/host/1208"),
     "dhcp/host/901": dict(name="old-dhcp-1", type="bloxone_ddi", ip_space=OFFICES),
     "dhcp/host/902": dict(name="old-dhcp-2", type="bloxone_ddi", ip_space=OFFICES),
     BRANCH: dict(name="branch-dhcp", type="bloxone_ddi", ip_space=OFFICES),
@@ -50,11 +51,14 @@ def inventory(kind):
             if kind == "detail_hosts":
                 yield host
             elif "dns" in host["services"]:
-                yield dict(id="dns/host/" + host["id"], address=host["ip_address"])
+                yield dict(id="dns/host/" + host["id"], name=host["display_name"], address=host["ip_address"])
     if kind == "dhcp/host":
         for host in practice_host.hosts():
             if "dhcp" in host["services"]:
-                yield dict(id="dhcp/host/" + host["id"], name=host["display_name"], type="bloxone_ddi", ip_space=OFFICES)
+                oid = "dhcp/host/" + host["legacy_id"]
+                space = next((o["space"] for o in objects.values() if o.get("dhcp_host") == oid),
+                             OFFICES if host["id"] in ("3", "4") else "")
+                yield dict(id=oid, name=host["display_name"], type="bloxone_ddi", ip_space=space)
     for oid, obj in sorted(objects.items()):
         if oid.rpartition("/")[0] == kind:
             yield dict(obj, id=oid)
@@ -130,7 +134,8 @@ def request(method, path, body, query):
             if all(fields.get(k) == v if op == "==" else v in fields.get(k, "") for k, op, v in terms):
                 rows.append(obj)
         start = int(query.get("_offset", 0))
-        limit = min(2, int(query["_limit"])) if "_limit" in query else 1000
+        limit = int(query.get("_limit", 1000))
+        limit = limit if limit > 1000 else min(2, limit) if "_limit" in query else limit     # short pages, so paging is practised too
         return 200, {"results": rows[start:start + limit]}
     if method == "POST":
         oid = kind + "/" + str(uuid.uuid4())
