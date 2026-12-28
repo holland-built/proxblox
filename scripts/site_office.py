@@ -124,7 +124,7 @@ def plan(api, c):
 def apply(api, c):
     request = ENV("NIOSX_OFFICE_JOB") or ""
     # Inside the write lock, including when an old worker outlives a restart.
-    if request and os.path.isdir(RUNS) and any(r.get("office_job") == request for r in site_end.records()):
+    if request and os.path.isdir(RUNS) and any(r.get("office_job") == request and r["status"] != "cleared" for r in site_end.records()):
         raise Stop("This office is already on record. Look in Undo.")
     acct, state, items, space, zone = survey(api, c)
     api.use_plan("office", c, acct, state)

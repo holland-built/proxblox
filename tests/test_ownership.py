@@ -76,6 +76,20 @@ class Ownership(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((self.root / "builds/201.json").stat().st_mode), 0o600)
         self.assertNotRegex((self.lab / "scripts").read_text(), "(?i)smbios|serial=")
 
+    def test_only_a_machine_that_is_off(self):
+        """Clear old hosts removes what is off. Turned on before or during it: the machine and its host in the Portal stay."""
+        self.build()
+        world = self.world()
+        self.run_it("teardown", "201", "--confirm=tester-201", code=3, NIOSX_ONLY_OFF="1")
+        self.assertEqual(self.world(), world)
+        self.change(lambda w: w["vms"]["201"].update(status="stopped"))
+        self.before("tofu-apply", 'world["vms"]["201"]["status"] = "running"')
+        self.assertIn("no longer stopped", self.run_it("teardown", "201", "--confirm=tester-201", code=3, NIOSX_ONLY_OFF="1"))
+        self.assertEqual((self.world()["vms"]["201"]["status"], len(self.world()["hosts"])), ("running", 1))
+        self.change(lambda w: w["vms"]["201"].update(status="stopped"))
+        self.run_it("teardown", "201", "--confirm=tester-201", NIOSX_ONLY_OFF="1")
+        self.assertEqual((self.world()["vms"], self.world()["hosts"]), ({}, {}))
+
     def test_a_machine_that_took_the_number_is_left_alone(self):
         """Same VMID, same name, even the same MAC: only the build ID tells them apart."""
         for change in (lambda vm: vm.update(description="the password vault"), lambda vm: vm.pop("description"),

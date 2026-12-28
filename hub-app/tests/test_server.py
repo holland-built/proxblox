@@ -612,15 +612,32 @@ class PracticeHosts(unittest.TestCase):
         self.assertEqual(set(self.names()), {"alex-254", "alex-251", "alex-207", "alex-208"})
 
     def test_old_goes_on_where_it_stopped(self):
-        """Once the first thing is gone, the rest can go too, although the host is not in the list any more."""
+        """Once the first thing is gone, the rest can go too. But never a host that is on, kept or in use again."""
         hosts = self.http.hosts
+        self.names()
         folder = hosts.root / "teardown"
         folder.mkdir(exist_ok=True)
         (folder / "253.json").write_text("{}")
         job = dict(old=True, vmid="253", name="alex-253")
-        with patch.object(hosts, "old", side_effect=AssertionError), patch.object(hosts, "teardown") as teardown:
-            hosts.do_remove(job)
-        teardown.assert_called_once_with(job)
+        gone = dict(hosts=[], next="255", problem="")
+        off = dict(gone, hosts=[dict(vmid="253", name="alex-253", on=False)])
+        on = dict(gone, hosts=[dict(vmid="253", name="alex-253", on=True)])
+        with patch.object(hosts, "teardown") as teardown:
+            for listing, uses, goes in ((gone, {}, True), (off, {"alex-253": dict(uses=[])}, True), (on, {}, False),
+                                        (off, {"alex-253": dict(uses=["DNS zone a"])}, False), (off, {"alex-253": dict(uses=None)}, False),
+                                        (dict(gone, problem="Look again."), {}, False)):
+                teardown.reset_mock()
+                with patch.object(hosts, "list", return_value=listing), patch.object(hosts, "usage", return_value=uses):
+                    if goes:
+                        hosts.do_remove(job)
+                        teardown.assert_called_once_with(job, NIOSX_ONLY_OFF="1")
+                    else:
+                        self.assertRaises(server.hosts.Failed, hosts.do_remove, job)
+                        teardown.assert_not_called()
+            self.request("host-keep", dict(vmid="253", name="alex-253", keep=True))
+            with patch.object(hosts, "list", return_value=off), patch.object(hosts, "usage", return_value={}):
+                self.assertRaises(server.hosts.Failed, hosts.do_remove, job)
+            teardown.assert_not_called()
 
     def test_old_changed_while_waiting(self):
         hosts = self.http.hosts
@@ -723,15 +740,44 @@ class PracticeHosts(unittest.TestCase):
         Practice.undo(self, dict(job="office", run=runs[0]["run"]))
 
     def test_office_waits_for_a_new_host(self):
-        hosts, job = self.http.hosts, dict(kind="build", id="x")
-        not_yet = server.hosts.Failed("alex-255 is not online. Pick another host.")
-        with patch.object(hosts, "office_command", side_effect=[not_yet, dict(check="c")]) as ask:
-            self.assertEqual(hosts.office_plan(job), dict(check="c"))
-            self.assertEqual(ask.call_count, 2)
-        for kind, text in (("office", "alex-255 is not online."), ("build", "That DNS zone is taken.")):      # waiting would not help
-            with patch.object(hosts, "office_command", side_effect=server.hosts.Failed(text)) as ask:
-                self.assertRaises(server.hosts.Failed, hosts.office_plan, dict(job, kind=kind))
-                self.assertEqual(ask.call_count, 1)
+        hosts, Failed = self.http.hosts, server.hosts.Failed
+        def turn(kind, *answers):
+            answers = iter(answers)
+            def what(job):
+                answer = next(answers)
+                if isinstance(answer, str):
+                    raise Failed(answer)
+                return "made"
+            return hosts.office_turn(dict(kind=kind, id="x"), what)
+        busy = "Another build, copy or clear is running. Try again when it finishes."
+        self.assertEqual(turn("build", "alex-255 is not online. Pick another host.", 1), "made")
+        self.assertEqual(turn("office", busy, 1), "made")
+        self.assertRaises(Failed, turn, "office", "alex-255 is not online.", 1)
+        self.assertRaises(Failed, turn, "build", "That DNS zone is taken.", 1)
+        self.assertFalse(self.http.busy.locked())
+
+    def test_office_undone_then_tried_again(self):
+        """What was undone does not stop the job, and a corrected office takes its place."""
+        hosts = self.http.hosts
+        real = hosts.office_command
+        def half(job, action, *extra):
+            result = real(job, action, *extra)
+            if action == "apply":
+                raise server.hosts.Failed("The answer was lost.")
+            return result
+        with patch.object(hosts, "office_command", half):
+            job = self.request("host-office", self.office)
+            self.assertIn("Undo it, then try again", self.wait("failed", "done")["text"])
+        look = lambda: self.request("/api/hosts")["jobs"][-1]
+        self.assertTrue(look()["recorded"])
+        run, = hosts.office_records(look())
+        Practice.undo(self, dict(job="office", run=run["run"]))
+        self.assertFalse(look()["recorded"])
+        new = dict(self.office, request="cd" * 12, server=look()["name"], name="East", zone="east.example.com", replaces=job["id"])
+        self.request("host-office", new)
+        self.assertEqual(self.wait("done", "failed")["state"], "done")
+        self.assertEqual([j["office"]["name"] for j in self.request("/api/hosts")["jobs"]], ["East"])
+        self.assertEqual(self.request("/api/host-list")["next"], "256")
 
     def test_office_try_again(self):
         self.request("host-office", dict(self.office, zone="example.com"))

@@ -301,6 +301,7 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
                 if len(found) > 1:
                     raise Stop("%s may be left in the Portal: %d objects carry its tag." % (text, len(found)))
                 if not found:       # a create that timed out can still land: wait for it
+                    FINAL["unconfirmed"] = [dict(text=text, mark=obj["mark"])]
                     raise Stop("%s may be left in the Portal: its create got no clear answer and there is no sign "
                                "of it yet. Run clear again later. Only if you know it was never made: ./niosx %s "
                                "clear --run %s --forget %s" % (text, job or "demo", c.run, obj["mark"]))

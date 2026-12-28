@@ -146,6 +146,8 @@ def ssh(args):
         save(state)
     elif "is a new machine by now" in text:      # the seed of a machine that is gone
         pass
+    elif "grep -q stopped" in text and "for i in" not in text:
+        return 0 if found("qm status")["status"] == "stopped" else 1
     elif "qm status" in text and "for i in" not in text:
         m = found("qm status")
         if not m:

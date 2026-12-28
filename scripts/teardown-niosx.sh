@@ -288,7 +288,7 @@ fi
 PLAN=$(python3 -c 'import hashlib,sys; print(hashlib.sha256("|".join(sys.argv[1:]).encode()).hexdigest()[:32])' \
          "$VMID" "$B_ID" "$B_HOST" "$MAC" "$VM_GONE" "$CSP_ID" "$CSP_POOL" "$CSP_NAME" "$SERVICE_IDS" "$STATE_RES")
 
-if [ "${NIOSX_ONLY_OFF:-}" = 1 ] && [ "$VM_STATUS" != stopped ]; then
+if [ "${NIOSX_ONLY_OFF:-}" = 1 ] && [ "$VM_GONE" = 0 ] && [ "$VM_STATUS" != stopped ]; then
   echo "!! machine is no longer stopped" >&2
   exit 3
 fi
@@ -455,6 +455,11 @@ if [ "$VM_GONE" = "0" ] && [ "$VM_STATUS" != "stopped" ]; then
 qm stop $VMID --timeout 60 >/dev/null 2>&1 || true
 for i in \$(seq 1 30); do qm status $VMID | grep -q stopped && exit 0; sleep 2; done; exit 1
 EOF
+fi
+
+# Turned on since the first look? Then its host in the Portal and its disk stay.
+if [ "${NIOSX_ONLY_OFF:-}" = 1 ] && [ "$VM_GONE" = 0 ]; then
+  echo "qm status $VMID | grep -q stopped" | on_vm || { echo "!! machine is no longer stopped" >&2; exit 3; }
 fi
 
 # C. delete the CSP host

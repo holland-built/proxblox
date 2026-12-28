@@ -178,7 +178,7 @@ async function lines(path, body = {}) {
     }
     if (!last.ok && !(path === 'check' && last.demo)) {
         const faults = rows.filter(row => row.state === 'fail').map(row => row.text)
-        throw Object.assign(Error(last.text || plain(faults) || 'Could not finish. Look at Undo before you try again.'), {rows})
+        throw Object.assign(Error(last.text || plain(faults) || 'Could not finish. Look at Undo before you try again.'), {rows, unconfirmed: last.unconfirmed})
     }
     return {...last, rows}
 }
@@ -393,7 +393,7 @@ async function office(id) {
         if (values.server === undefined) throw Object.assign(Error('Pick a host that is on and runs DNS and DHCP.'), {field: 'server'})
         const same = JSON.stringify(values)
         if (sent.body !== same) sent = {body: same, id: Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')}
-        await json('host-office', {...values, shown, request: sent.id})
+        await json('host-office', {...values, shown, request: sent.id, ...(id ? {replaces: id} : {})})
         sent = {}
         listed = null
         kept.delete(key)
@@ -519,7 +519,7 @@ function jobBlock(job) {
     }
     if (failed) block.append(group('actions',
         job.recorded ? link('Undo', 'undo') : jobAct('Try again', 'host-again', job, ''),
-        ...(job.office ? [link('Correct office', 'office/' + job.id)] : []),
+        ...(job.office && !job.recorded && (job.host_ready || !job.vmid) ? [link('Correct office', 'office/' + job.id)] : []),
         ...(job.kind !== 'start' && job.vmid && !job.host_ready ? [button('Remove', () => remove(job), 'quiet', name)] : []),
         ...(job.kind === 'build' && job.vmid && !job.host_ready ? [] : [jobAct('Close', 'host-dismiss', job, 'quiet')])))
     else if (waits && !job.times.length) block.append(jobAct('Cancel', 'host-dismiss', job, 'quiet'))
@@ -1097,7 +1097,15 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
             error.message = error.message.replace(/\brows? (\d[\d, to]*)/gi, text => text.replace(/\d+/g, n => n - 1).replace(/row/i, 'Line'))
             error.field ||= 'text'
         }
-        throw error
+        const [lost] = error.unconfirmed || []
+        if (!lost || !clearing || fields.job === 'end') throw error
+        // Without this, one lost answer would keep the rest from ever being undone.
+        screen(title)
+        main.append(element('p', error.message, 'bad'),
+            element('p', 'If you checked in the Portal that ' + lost.text + ' was never made, this removes only its entry from the list.'),
+            group('actions', button('It was never made', () => review({...fields, forget: lost.mark}, {title: 'Check the entry', action: 'It was never made', path,
+                done: () => go('undo', element('p', 'The entry is gone. You can undo the rest now.', 'ok'))}), '', lost.text), link('Back to Undo', 'undo')))
+        return
     }
     if (again) return // Back was pressed while the plan was made.
     const {rows, confirm} = plan

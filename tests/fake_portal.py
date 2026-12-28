@@ -118,7 +118,7 @@ elif method == "GET" and kind.count("/") == 2:           # one object, by its id
     code, body = (200, {"result": dict(st["live"][kind], id=kind)}) if kind in st["live"] else (404, {})
     if kind.startswith("dns/auth_zone/") and "fqdn" in body.get("result", {}):       # the real one adds the dot
         body["result"]["fqdn"] = body["result"]["fqdn"].rstrip(".") + "."
-elif method == "GET" and path.startswith(DDI) and (terms or "_fields" in query or kind in ("dhcp/ha_group", "dhcp/host", "ipam/ip_space")):
+elif method == "GET" and path.startswith(DDI) and (terms or query.get("_limit") in ("1", "5000") or kind in ("dhcp/ha_group", "dhcp/host", "ipam/ip_space")):
     # the objects of this kind that match every term, by field or by tag, as the real lists do
     found = [dict(o, id=i) for i, o in dict(st["live"], **st["own"]).items() if i.rsplit("/", 1)[0] == kind
              and all(v == f.get(k) if op == "==" else v in f.get(k, "")
