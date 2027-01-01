@@ -1,3 +1,10 @@
+# 1.8.0
+
+- Open an office or a demo before a call and it checks itself: the host, its services, DHCP and a live DNS answer. It says Ready, or what to do next.
+- The results sit above the script. You can copy them or check again.
+- Each host has its own Check.
+- A demo without a host is no longer called ready.
+
 # 1.7.0
 
 - Choose **Just a host**, **Branch office** or **Customer demo** on Hosts. Your answers stay when you switch.
