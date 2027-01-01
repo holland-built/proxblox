@@ -137,7 +137,7 @@ class Session:
                 code = response.status
                 delay = response.getheader("Retry-After")
                 raw = response.read()
-                text = raw.decode(errors="replace").replace(token, "[redacted]")
+                text = raw.decode(errors="replace" if code >= 400 else "strict").replace(token, "[redacted]")
             except (OSError, ValueError, http.client.HTTPException):
                 self.conn.close()
                 code, text = 0, ""

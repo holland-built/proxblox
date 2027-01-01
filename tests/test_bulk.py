@@ -551,6 +551,9 @@ def _(ws):
                     assert "Invalid name" in str(e) and not run["made"], str(e)
                 else:
                     raise AssertionError("refusal ignored")
+            reply.status = 201
+            reply.read.return_value = b'{"result":{"id":"bad\xff"}}'
+            same(transport.call("POST", "/records", {}), (0, ""), "malformed create stays unconfirmed")
 
 
 @test("long read retries announce the wait and stop above one minute")
