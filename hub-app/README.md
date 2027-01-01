@@ -4,7 +4,7 @@ Build a NIOS-X host on your Proxmox and join it to the Infoblox Portal. Prepare 
 
 ## First run
 
-1. Open Proxblox and enter your initials (2 to 20 letters, digits or hyphens, unique in the shared account). To build hosts, [set up Proxmox](#build-a-host) once. For a demo on a new host, choose **Customer demo** on **Hosts**. For a demo without a new host, open **Demos**, enter the customer's name and choose **See the plan**. On that page, nothing is made until you choose **Build demo**.
+1. Open Proxblox and enter your initials (2 to 20 letters, digits or hyphens, unique in the shared account). To build hosts, [set up Proxmox](#build-a-host) once. For a demo on a new host, choose **Customer demo** on **Hosts**. For a demo without a new host, open **Demos**, choose **New demo** if you already have one, enter the customer's name and choose **See the plan**. On that page, nothing is made until you choose **Build demo**.
 2. For a real demo, save just your own **Infoblox Portal API key** in a plain text file named `.proxblox-key` in your home folder (on Windows, `%USERPROFILE%\.proxblox-key`), then open Holland Hub again. The Hub mounts the key read-only at `/run/secrets/portal-key`. You can open the page without a key.
 3. The demo page is your script: what to show, what to look for and what you could say. **Ask it now** gets a live DNS answer. A new demo can take 2 minutes to reach the server. If it still does not answer, check your VPN.
 4. After the call choose **Undo this demo**. It lists what goes, removes it, and looks in the Portal to check that the demo is gone.
@@ -12,8 +12,7 @@ Build a NIOS-X host on your Proxmox and join it to the Infoblox Portal. Prepare 
 | Menu | What it is for |
 |---|---|
 | Hosts | Build a host, watch it being built, turn it on or remove it. **Used by** shows the office or demo on each host. From here you also open [Clear old hosts](#clear-old-hosts). |
-| Offices | Make a [branch office](#new-branch-office), and see or undo the ones you have. |
-| Demos | Your open demo and its script. What you add during the call becomes a new step in it. |
+| Demos | Make a [branch office](#new-branch-office) or a customer demo. Open **All my demos** to check or undo either kind. Each office has its own Undo. |
 | Changes | Nine jobs in groups: DHCP ([Move DHCP](#move-dhcp)), DNS (add a name, copy a zone), addresses (add a network, reserve an IP, add an address block, change a tag on many blocks), and more (add many at once, save a domain list). |
 | Undo | Everything you made that is still there, by demo. |
 
@@ -62,7 +61,7 @@ The first seven have been started together on one real host with 4 GB of memory.
 
 ## New branch office
 
-Makes a host with its own network, DHCP and DNS in one go. Open **Offices**.
+Makes a host with its own network, DHCP and DNS in one go. Open **Demos** and choose **New branch office**. If a script opens, choose **All my demos** first.
 
 1. Type the office name. The DNS zone fills itself in, and a free-looking network is picked for you. Change either if you like.
 2. Leave **Build a new one**, or pick one of your hosts that is on and runs DNS and DHCP.
@@ -73,7 +72,7 @@ Makes a host with its own network, DHCP and DNS in one go. Open **Offices**.
 | Network | From /16 to /27. Of a /24, DHCP hands out .100 to .199. |
 | DNS | The zone gets three names: `router`, `printer` and `files`. |
 | IP space | A new host gets a space of its own, named after you and the office. A host that already has one keeps it. |
-| While it is made | Follow it on **Hosts**. Once it is ready, it is listed under **Your offices**. |
+| While it is made | Follow it on **Hosts**. Find it under **Demos** in **Your offices**. Choose **Check** for the script and **Copy the results** for the readiness report. |
 | If it stops | The host is not built twice. The page says what was made and what to do. |
 | Undo | Under **Your offices**, or on **Undo**. Removes the network, DHCP and DNS. The host stays until you remove it. |
 
@@ -171,7 +170,7 @@ Send the same fields to `/api/plan` and `/api/start`. Include any ticket in both
 
 | Job | Fields |
 |---|---|
-| `end` | Only for `/api/clear`: the demo's `run`. Undoes the demo and every job that belongs to it. |
+| `end` | Only for `/api/clear`: the demo's `run`. Undoes the customer demo and its linked changes. Offices stay until you undo them separately. |
 | `retire` | Use a completed zone copy's `run` and choose `action` of `disable` or `delete`. At start, add `word` matching the action exactly in lowercase. |
 | `retag` | Give the IP `space`, target `tag` and new `value`. Select address blocks by `under` (CIDR), by `where_tag` and `where_value` together, or by both filters. Tags starting with `niosx_` and the `change_ref` tag are protected. |
 
