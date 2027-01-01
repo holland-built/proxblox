@@ -1,4 +1,4 @@
-// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed|host|hostkeys|hostfaults|purpose|purposekeys|office|move|movekeys|old]
+// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed|host|hostkeys|hostfaults|purpose|purposekeys|office|move|movekeys|lesson|lessonkeys|old]
 // The page on its own practice server: one whole call, what goes wrong, or several demos. Without arguments, all of them, 4 at a time.
 import assert from 'node:assert/strict'
 import {execFile, spawn} from 'node:child_process'
@@ -432,6 +432,14 @@ async function lesson({page, go, fill, agree, see, press, heading, check, idle})
     await fill('Customer or call name', 'Relay')
     await agree('Build demo')
     await heading('The site')
+    const route = '**/api/lesson'
+    await page.route(route, async req => {
+        const response = await req.fetch()
+        const rows = (await response.text()).trim().split('\n')
+        await req.fulfill({response, body: [rows[0], rows.at(-1)].join('\n') + '\n'})
+    }, {times: 1})
+    await press('Move DHCP')
+    await see(/Build another host with DHCP/)
     await press('Move DHCP')
     await page.getByLabel('Start on').selectOption('sample-255')
     await page.getByLabel('Move to').selectOption('sample-256')
@@ -457,6 +465,20 @@ async function lesson({page, go, fill, agree, see, press, heading, check, idle})
     await heading('The site')
     await idle()
     assert.equal(await page.getByText('Before', {exact: true}).count(), 0)
+    for (const fault of ['stale', 'missing']) {
+        await page.route(route, async req => {
+            const response = await req.fetch()
+            const rows = (await response.text()).trim().split('\n').map(row => JSON.parse(row))
+            if (fault === 'stale') rows.at(-1).attempt = '0'.repeat(32)
+            else rows.splice(1, 1)
+            await req.fulfill({response, body: rows.map(row => JSON.stringify(row)).join('\n') + '\n'})
+        }, {times: 1})
+        await press('Check again')
+        await see(/DHCP not confirmed/)
+        assert.equal(await page.getByRole('button', {name: /^Move back/}).count(), 0)
+        assert.equal(await page.getByText('After', {exact: true}).count(), 0)
+    }
+    await press('Check again')
     await press('Move back: to sample-255')
     await press('Move back')
     await see('Network and range on sample-255 with DHCP running')

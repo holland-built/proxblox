@@ -3,6 +3,7 @@ import ipaddress
 import json
 import os
 import re
+import time
 
 import portal as shared
 import site_check
@@ -249,7 +250,49 @@ def assignments(run, space, net, ids):
     return [subnet["dhcp_host"], span["dhcp_host"]]
 
 
+def lesson_hosts(records):
+    pattern = re.escape(shared.owner()) + "-[A-Za-z0-9]+"
+    offices = {r.get("server") for r in records if r.get("job") == "office"}
+    services = {r.get("name"): r for r in every("DHCP hosts", DDI + "dhcp/host", _fields="id,name,ip_space")}
+    options = []
+    for row in every("hosts", site_check.INFRA + "detail_hosts"):
+        name = row.get("display_name") or ""
+        if not re.fullmatch(pattern, name):
+            continue
+        reason = ("used by an office" if name in offices else "turn on in Hosts" if row.get("composite_status") != "online"
+                  else "no DHCP" if name not in services else "another IP space" if services[name].get("ip_space") else "")
+        options.append((reason, name))
+    for reason, name in sorted(options):
+        say("host", "ok", name + (" (%s)" % reason if reason else ""), name)
+    return True, ""
+
+
+def prepare_lesson(api, c, demo, net, names, ids):
+    acct, sid = demo["account"], demo["made"][0]["id"]
+    c.name, c.space, c.address, c.kind = "DHCP practice", demo["space"], str(net), "subnet"
+    c.range = "%s-%s" % (net[10], net[20])
+    survey = network_survey(api, c)
+    items = survey["items"]
+    if survey["account"] != acct or any(body["space"] != sid for _, _, body in items):
+        raise Stop("The demo space changed. Check again.")
+    state = api.digest(c.demo, names, ids, survey["state"])
+    if c.cmd == "plan":
+        for text, _, _ in items:
+            say("add", "ok", text + " on " + names[0])
+        say("note", "skip", "Move to %s later. Undo removes both items and keeps both hosts." % names[1])
+        api.keep_plan("network", acct, state)
+        return True, ""
+    api.use_plan("network", c, acct, state)
+    run = api.new_run("network", c.name, "", acct, c.ticket or "", lesson=dict(names=names, ids=ids))
+    for text, kind, body in items:
+        api.make(run, "add", kind, text, dict(body, dhcp_host=ids[0]), c.ticket)
+    run["status"] = "built"
+    shared.save(run)
+    return True, run["run"]
+
+
 def lesson(api, c):
+    started = time.monotonic()
     demo = shared.load(c.demo)
     acct = shared.account()
     if demo["run"] != c.demo or demo["account"] != acct or demo["status"] != "built" or demo.get("job"):
@@ -260,58 +303,39 @@ def lesson(api, c):
         raise Stop("More than one practice network. Check Undo.")
     run = jobs[0] if jobs else None
     shared.FINAL["attempt"] = c.attempt or ""
-    if c.cmd == "read":
-        if not run:
-            pattern = re.escape(shared.owner()) + "-[A-Za-z0-9]+"
-            for row in every("hosts", site_check.INFRA + "detail_hosts", _fields="id,display_name"):
-                if re.fullmatch(pattern, row.get("display_name") or ""):
-                    say("host", "ok", row["display_name"])
-            return True, ""
+    if c.cmd == "read" and not run:
+        return lesson_hosts(records)
     space = owned(demo, 0, "ipam/ip_space", "niosx_demo")
     block = owned(demo, 1, "ipam/address_block", "niosx_demo")
     sid = space["id"]
     if block.get("space") != sid or space.get("name") != demo["space"] or (
             block["address"] + "/" + str(block["cidr"]) != demo["block"]):
         raise Stop("The demo block changed. Check the network in the Portal.")
+    # Reserve the last /26, away from the demo names near the start of the block.
     net = ipaddress.IPv4Network((ipaddress.IPv4Network(demo["block"])[-64], 26))
     if not run and c.direction != "prepare":
         raise Stop("Prepare the practice network first.")
     names = run["lesson"]["names"] if run else [c.first, c.second]
     ids = endpoints(names, sid, records)
     if not run:
-        c.name, c.space, c.address, c.kind = "DHCP practice", demo["space"], str(net), "subnet"
-        c.range = "%s-%s" % (net[10], net[20])
-        survey = network_survey(api, c)
-        items = survey["items"]
-        if survey["account"] != acct or any(body["space"] != sid for _, _, body in items):
-            raise Stop("The demo space changed. Check again.")
-        state = api.digest(c.demo, names, ids, survey["state"])
-        if c.cmd == "plan":
-            for text, _, _ in items:
-                say("add", "ok", text + " on " + names[0])
-            say("note", "skip", "Move to %s later. Undo removes both items and keeps both hosts." % names[1])
-            api.keep_plan("network", acct, state)
-            return True, ""
-        api.use_plan("network", c, acct, state)
-        run = api.new_run("network", c.name, "", acct, c.ticket or "", lesson=dict(names=names, ids=ids))
-        for text, kind, body in items:
-            api.make(run, "add", kind, text, dict(body, dhcp_host=ids[0]), c.ticket)
-        run["status"] = "built"
-        shared.save(run)
-        return True, run["run"]
+        return prepare_lesson(api, c, demo, net, names, ids)
 
     meta = run["lesson"]
     if ids != meta["ids"]:
         raise Stop("A host changed. Undo the practice network and prepare it again.")
     live = assignments(run, sid, net, ids)
+    # A lost reply can leave the subnet on the destination and the range at home.
+    # Continue only when the last attempted write can be read back. Never replay it.
     pending = meta.get("pending")
     if pending and live[pending["index"]] != pending["target"]:
         raise Stop("The Portal has not confirmed the last move. Check again or undo this demo. Nothing was resent.")
-    if live[0] != live[1] and (meta.get("target") != live[0] or not pending):
+    if live[0] != live[1] and (not pending or pending["index"] != 0):
         raise Stop("The network and range disagree. Check the Portal or undo this demo.")
-    target = live[0] if live[0] != live[1] else ids[1 - ids.index(live[0])]
+    target = ids[1 - ids.index(live[1])]  # The range is always the last to move.
     direction = "forward" if target == ids[1] else "back"
     network_host, range_host = [names[ids.index(oid)] for oid in live]
+    if time.monotonic() - started > 120:
+        raise Stop("The DHCP check took too long. Check again.")
     if c.cmd == "read":
         say("network", "ok", str(net) + " on " + network_host)
         say("range", "ok", "%s–%s on %s" % (net[10], net[20], range_host))
@@ -335,14 +359,17 @@ def lesson(api, c):
             continue
         if assignments(run, sid, net, ids) != live:
             raise Stop("The practice network changed. Check again.")
-        meta.update(target=target, pending=dict(index=i, target=target))
+        meta["pending"] = dict(index=i, target=target)
         shared.save(run)
+        # The reply alone cannot prove success or failure, including a 503.
         shared.portal("PATCH", DDI + obj["id"], {"dhcp_host": target})
         live[i] = target
         if assignments(run, sid, net, ids) != live:
             raise Stop("Move not confirmed. Check again or undo this demo. Nothing will be resent.")
     if endpoints(names, sid, records) != ids or assignments(run, sid, net, ids) != [target, target]:
         raise Stop("Move not confirmed. Check again.")
+    if time.monotonic() - started > 120:
+        raise Stop("The DHCP check took too long. Check again.")
     meta.pop("pending")
     shared.save(run)
     say("before", "ok", "Network on %s, range on %s" % (network_host, range_host))
