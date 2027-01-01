@@ -153,7 +153,7 @@ async function json(path, body) {
 // Lines may arrive in pieces. Never offer a second click after an incomplete plan.
 async function lines(path, body = {}) {
     // A repeated check of the same run must not accept a previous response.
-    if (path === 'check') body.attempt = crypto.randomUUID().replaceAll('-', '')
+    if (path === 'check') body.attempt = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
     const response = await request(path, body)
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
     const rows = []
@@ -1558,6 +1558,8 @@ function results(row, result, branch) {
             note.textContent = ' Select the results and copy them manually.'
         }
     }), note)
+    status.id = 'call-state'
+    main.querySelector('h1').setAttribute('aria-describedby', status.id)
     main.append(status, details)
     if (passed) setTimeout(() => {
         if (!status.isConnected) return
@@ -1597,9 +1599,14 @@ async function show(run, ask = false, branch = false) {
             button('It was never made', () => review({job: 'demo', run, forget: item.mark}, {title: 'Check the entry', action: 'It was never made', path: 'clear',
                 done: () => go('demo/' + run, element('p', 'The entry is gone. You can undo the rest now.', 'ok'))}), 'quiet', item.text)))
     }
-    if (demo && built && (!branch || result.span && demo.names.length === 3)) script(demo, row, ask, branch && result.ok && result.proof === 'passed' ?
-        {state: 'ok', text: demo.server + ' answered: printer.' + demo.zone + ' is at ' + demo.names[1][1]} :
-        result.rows.find(item => item.step === 'prove'), result.span)
+    if (demo && built && (!branch || result.span && demo.names.length === 3)) {
+        let answer = result.rows.find(item => item.step === 'prove')
+        if (ask === true && result.ok && result.proof === 'passed') {
+            const [name, ip] = demo.names[branch ? 1 : 0]
+            answer = {state: 'ok', text: demo.server + ' answered: ' + name + '.' + demo.zone + ' is at ' + ip}
+        }
+        script(demo, row, ask, answer, result.span)
+    }
 }
 
 function script(demo, row, ask, answer, span) {

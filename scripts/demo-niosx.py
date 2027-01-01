@@ -5,7 +5,7 @@ Each object goes into the run record before its create is sent, under a tag
 only that object carries, and its id is filled in when the Portal answers.
 Clear deletes by recorded id, newest first. It never builds or removes a VM.
 """
-import ipaddress, json, os, re, secrets, socket, time
+import ipaddress, json, os, re, secrets, signal, socket, time
 
 import portal as shared
 import site_check
@@ -288,6 +288,7 @@ def matches(info, i, obj, found):
 
 def inspect_demo(c):
     if c.attempt:
+        signal.alarm(40)  # Bound the whole read, including a stalled or paginated Portal.
         shared.FINAL["attempt"] = c.attempt
     if c.host_check:
         health, _ = site_check.host(c.host_check, c.required.split(","))
@@ -319,7 +320,8 @@ def inspect_demo(c):
         except Stop as e:
             ready = False
             say(obj["step"], "fail", str(e), obj["id"])
-    if c.ask and info["ip"] and info["names"]:
+    result = None
+    if c.ask and (not c.meeting or c.name) and info["ip"] and info["names"]:
         c.ip, c.zone = str(ipaddress.ip_address(info["ip"])), info["zone"]
         name, ip = info["names"][0]
         if c.name:      # a name added since
@@ -332,6 +334,8 @@ def inspect_demo(c):
     if c.meeting:
         complete = ready and all(obj.get("mark") == "%s-%d" % (c.run, i) for i, obj in enumerate(run["made"]))
         shared.FINAL.update(site_check.meeting(run, info, complete, answers))
+        if c.ask and c.name and result != "answered":
+            shared.FINAL["ready"] = False
     return True, c.run
 
 

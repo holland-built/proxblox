@@ -27,7 +27,7 @@ DHCP = r"dhcp/(ha_group|host)/[A-Za-z0-9_-]{1,64}"
 REGION = hosts.REGION
 HELP = "Add your Infoblox Portal API key: save just the key in a plain text file named .proxblox-key in your home folder, then open Holland Hub again."
 UNEXPECTED = "Proxblox stopped unexpectedly. Look at Undo before you try again."
-SECRET = re.compile(r"\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
+SECRET = re.compile(r"[A-Za-z0-9._~+/-]+\.ibjt\b|\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
 FIELDS = dict.fromkeys("step state text id run name region server ip job when what call space zone block".split(), str)
 FIELDS.update(attempt=str, health=str, proof=str, setup=bool, span=str, kind=str, pair=str, target=bool, done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
 MAX_CSV = 512 * 1024
