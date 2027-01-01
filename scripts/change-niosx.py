@@ -727,6 +727,9 @@ def command(c):
     DEMO = getattr(c, "demo", None) or ""
     if DEMO and shared.load(DEMO).get("job"):
         raise Stop("--demo takes the run id of a demo.")
+    if (c.job in ("bulk", "zone") and c.cmd in ("plan", "apply", "copy", "clear")
+            and ENV("STUB_PORTAL") != "1" and ENV("HUB_DEMO") != "1"):
+        shared.session = shared.Session(shared.CSP)
     if c.job == "end":
         if not c.dry_run:
             needs_ticket(c)

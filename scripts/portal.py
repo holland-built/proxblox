@@ -4,6 +4,7 @@ clear by recorded id, status, and the final JSON line.
 Each object goes into the run record before its create is sent, under a tag only that object carries, and
 its id is filled in when the Portal answers. Clear deletes by recorded id, newest first.
 """
+import email.utils, http.client, time, urllib.parse
 import argparse, fcntl, functools, hashlib, ipaddress, json, os, re, signal, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -109,12 +110,64 @@ def read_key(mounted):
     return k
 
 
+class Session:
+    """One CLI job, one outstanding request. Never resend a write, even on a stale socket."""
+
+    def __init__(self, url):
+        target = urllib.parse.urlsplit(url)
+        if target.scheme != "https" or not target.hostname or target.username is not None:
+            raise Stop("Use an HTTPS Portal address.")
+        self.prefix = target.path.rstrip("/")
+        self.conn = http.client.HTTPSConnection(target.hostname, target.port, timeout=5)
+
+    def request(self, method, path, body, token, query):
+        url = self.prefix + path + ("?" + urllib.parse.urlencode(query) if query else "")
+        headers = {"Authorization": "Token " + token}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(body)
+        for attempt in range(3):
+            delay = None
+            try:
+                if self.conn.sock is None:
+                    self.conn.connect()
+                    self.conn.sock.settimeout(30)
+                self.conn.request(method, url, body, headers)
+                response = self.conn.getresponse()
+                code = response.status
+                delay = response.getheader("Retry-After")
+                raw = response.read()
+                text = raw.decode() if code < 400 else ""  # never display a reflected header
+            except (OSError, ValueError, http.client.HTTPException):
+                self.conn.close()
+                code, text = 0, ""
+            if method != "GET" or attempt == 2 or not (code in (0, 429) or 500 <= code < 600):
+                return code, text
+            time.sleep(retry_delay(delay, attempt))
+
+
+def retry_delay(value, attempt):
+    if value:
+        if value.isdecimal():
+            return int(value)
+        try:
+            return max(0, email.utils.parsedate_to_datetime(value).timestamp() - time.time())
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return 2 ** attempt
+
+
+session = None
+
+
 def call(method, path, body=None, *, credential=None, **query):
-    """One Portal call: the code and the text of the answer. The key goes in on stdin, never on the command line."""
+    """One Portal call: the code and the text of the answer. The key stays off the command line."""
     if ENV("HUB_DEMO") == "1":
         import practice
         code, data = practice.request(method, path, body, query)
         return code, json.dumps(data)
+    if session is not None:
+        return session.request(method, path, body, credential or key(), query)
     cmd = ["curl", "-q", "-s", "-K", "-", "--connect-timeout", "5", "--max-time", "30", "-w", "\n%{http_code}"]
     if method != "GET":
         cmd += ["-X", method]
