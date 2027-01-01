@@ -27,6 +27,7 @@ p.save(s)"""], env=self.env, check=True)
 
     def cli(self, *args, error=""):
         result = subprocess.run([ROOT / "niosx", *args, "--json"], env=self.env, text=True, capture_output=True)
+        self.output = result.stdout
         self.assertEqual(result.returncode == 0, not error, result.stdout + result.stderr)
         self.assertIn(error, result.stdout)
         return json.loads(result.stdout.splitlines()[-1])
@@ -45,9 +46,75 @@ p.save(s)"""], env=self.env, check=True)
         self.ids = [o["id"] for o in json.loads(self.path.read_text())["made"]]
 
     def undo(self):
-        self.cli("end", "--run=" + self.demo)
+        check = self.cli("end", "--run=" + self.demo, "--dry-run")["check"]
+        self.cli("end", "--run=" + self.demo, "--check=" + check)
         self.assertEqual(json.loads(self.store.read_text()), {k: v for k, v in self.original.items()
                          if not (v.get("tags") or {}).get("niosx_demo") and v.get("source") != ["SYSTEM"]})
+
+    def fault(self, mode):
+        # The simulated Portal logs every write independently of its reply.
+        self.env["PYTHONPATH"] = str(self.data) + os.pathsep + str(ROOT / "hub-app")
+        self.env["FAULT"] = mode
+        (self.data / "sitecustomize.py").write_text("""import os, practice
+original = practice.request
+def request(method, path, body, query):
+    mode = os.environ["FAULT"]
+    if method != 'GET':
+        with practice.STORE.with_name('writes').open('a') as f:
+            print(method, path, file=f)
+    if method == 'PATCH' and mode == 'refuse':
+        return 503, {}
+    reply = original(method, path, body, query)
+    if method == 'PATCH' and mode == 'stop':
+        raise KeyboardInterrupt
+    if method == 'PATCH' and mode == 'lost' or method == 'POST' and mode == 'create':
+        return 503, {}
+    return reply
+practice.request = request
+""")
+
+    def test_partial_restart(self):
+        self.prepare()
+        self.fault("stop")
+        args = ["--demo=" + self.demo, "--direction=forward"]
+        plan = self.cli("network", "lesson-plan", *args)
+        self.cli("network", "lesson-apply", *args, "--check=" + plan["check"], error="fail")
+        self.assertNotIn('"after"', self.output)
+        self.env["FAULT"] = "lost"
+        self.change("forward")
+        self.assertIn('"after"', self.output)
+        self.assertEqual((self.data / "writes").read_text().splitlines(), ["PATCH /api/ddi/v1/" + i for i in self.ids])
+        self.undo()
+
+    def test_unconfirmed_never_resends(self):
+        self.prepare()
+        self.fault("refuse")
+        args = ["--demo=" + self.demo, "--direction=forward"]
+        plan = self.cli("network", "lesson-plan", *args)
+        self.cli("network", "lesson-apply", *args, "--check=" + plan["check"], error="not confirmed")
+        self.assertNotIn('"after"', self.output)
+        self.change("forward", error="Nothing was resent")
+        self.assertEqual(len((self.data / "writes").read_text().splitlines()), 1)
+        self.undo()
+
+    def test_lost_create_is_undone_by_tag(self):
+        self.fault("create")
+        args = ["--demo=" + self.demo, "--direction=prepare", "--first=qzx-255", "--second=qzx-256"]
+        plan = self.cli("network", "lesson-plan", *args)
+        self.cli("network", "lesson-apply", *args, "--check=" + plan["check"], error="no clear answer")
+        self.cli("network", "lesson-plan", *args, error="Undo")
+        self.assertEqual(len((self.data / "writes").read_text().splitlines()), 1)
+        self.undo()
+
+    def test_office_and_other_demo(self):
+        office = dict(job="office", run="office-example", server="qzx-256", account="Practice", status="built", made=[])
+        path = self.data / "runs" / "office-example.json"
+        path.write_text(json.dumps(office))
+        self.change("prepare", "qzx-255", "qzx-256", error="office")
+        path.write_text(json.dumps(dict(office, status="cleared")))
+        self.prepare()
+        self.demo = self.cli("demo", "build", "--name=another", "--region=Europe", "--no-prove")["run"]
+        self.change("forward", error="Prepare")
 
     def test_round_trip(self):
         self.prepare()

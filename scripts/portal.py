@@ -340,6 +340,7 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
         raise Stop("This %s was built on a different account than this API key is on. Nothing was removed." % noun)
     if getattr(c, "forget", None):
         return forget(c, run, tag)
+    strict = job == "office" or job == "network" and run.get("lesson")
     ours = {o["id"] for o in run["made"]} | getattr(c, "extra", set())     # extra: what goes in the same clean-up
     if not run["made"]:
         say("run", "skip", "Nothing left to remove.")
@@ -365,10 +366,10 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
                                "clear --run %s --forget %s" % (text, job or "demo", c.run, obj["mark"]))
                 oid = found[0]["id"]
                 ours.add(oid)
-            if job == "office" and not re.fullmatch(re.escape(obj["kind"]) + "/[A-Za-z0-9_-]+", oid):
+            if strict and not re.fullmatch(re.escape(obj["kind"]) + "/[A-Za-z0-9_-]+", oid):
                 raise Stop("Could not confirm the identity of %s. Check it in the Portal." % text)
             found = held(obj, oid, tag) if oid else None
-            if job == "office" and found is not None:
+            if strict and found is not None:
                 if found.get("id") != oid:
                     raise Stop("The Portal returned a different item for %s. Check it there." % text)
                 if obj["kind"] == "ipam/ip_space":
@@ -383,6 +384,9 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
         except Stop as e:
             why = str(e)
         if c.dry_run and not why:
+            # The parent block preview must also know a practice subnet found by tag after a lost POST.
+            if run.get("lesson") and found and hasattr(c, "extra"):
+                c.extra.add(oid)
             say(step, "skip", ("Would remove " if found else "Already gone: ") + text, oid)
             continue
         if not why and found:
@@ -390,7 +394,7 @@ def clear(c, job=None, tag="niosx_demo", noun="demo", ticket=""):
             code = portal("DELETE", DDI + oid)[0]
             if code not in (200, 204, 404):
                 why = "%s was not removed (the Portal answered %s)." % (text, code or "nothing")
-            elif job == "office" and portal("GET", DDI + oid)[0] != 404:
+            elif strict and portal("GET", DDI + oid)[0] != 404:
                 why = "Could not confirm that %s is gone. Check Undo again." % text
         if why:
             say(step, "fail", why + " Nothing older was touched.", oid)
