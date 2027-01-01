@@ -10,7 +10,7 @@ import {begin, hands, playwright, wholeCall, wholePurpose, wholeHost, wholeOffic
 const [, self, engine, width, how] = process.argv
 if (!engine) {
     const jobs = ['webkit', 'chromium'].flatMap(engine => [1440, 1280, 390, 320].flatMap(width =>
-        ({1440: ['mouse', 'keyboard', 'faults', 'mixed', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'purpose', 'purposekeys', 'office', 'old'], 390: ['mouse', 'keyboard', 'faults', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'purpose', 'purposekeys', 'office', 'old'], 320: ['mouse', 'host', 'move', 'movekeys', 'purpose', 'office', 'old']}[width] || ['mouse']).map(how => [engine, width, how])))
+        ({1440: ['mouse', 'keyboard', 'faults', 'mixed', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'purpose', 'purposekeys', 'office', 'lesson', 'lessonkeys', 'old'], 390: ['mouse', 'keyboard', 'faults', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'purpose', 'purposekeys', 'office', 'lessonkeys', 'old'], 320: ['mouse', 'host', 'move', 'movekeys', 'purpose', 'office', 'lesson', 'old']}[width] || ['mouse']).map(how => [engine, width, how])))
     let failed = 0
     await Promise.all([1, 2, 3, 4].map(async () => {
         while (jobs.length) {
