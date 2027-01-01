@@ -690,7 +690,7 @@ export async function wholeOffice({page, see, check, go, fill, heading, press, i
         id: 'retry', state: 'failed', host_ready: true, recorded: false, office: {name: 'North', network: '203.0.113.0/24', zone: 'north.example.com'}}]}))
     await page.reload()
     await heading('Your offices (2)')
-    await see('North office stopped part way.')
+    await see('North office stopped part way. Continue on Hosts')
     await page.goto(page.url().split('#')[0] + '#/office/retry')
     await heading('New branch office')
     await idle()
