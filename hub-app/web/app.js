@@ -226,7 +226,10 @@ async function visit() {
     const jobs = ['hosts', 'office'].includes(name) ? (await json('hosts')).jobs : []
     known = jobs.filter(job => job.state === 'done').map(job => job.id)
     const watching = state.busy && jobs.some(job => (job.office || job.demo) && underway(job))
-    if (watching) state.busy = false
+    // Reopening a script can race a check still draining on the server.
+    // Wait for history to be available, then start a new check on this page.
+    const reopening = state.busy && ['demo', 'office-check'].includes(name)
+    if (watching || reopening) state.busy = false
     if (state.busy) {
         screen('A job is running')
         main.append(element('p', 'Wait for it to finish, then look again.'), button('Look again', start, ''))
@@ -234,7 +237,7 @@ async function visit() {
     }
     // The old zone is opened from Undo, from a demo or after a copy. It stays on that tab.
     if (name !== 'old-zone' || !nav.querySelector('[aria-current]')) light({'office-check': 'office', old: 'hosts', proxmox: 'hosts', demo: 'demos', new: 'demos', all: 'demos', 'old-zone': 'undo'}[name] || name)
-    if (!watching || name === 'office') await load() // Hosts shows the build at once, Offices needs the list.
+    if (!watching || name === 'office') await load(reopening ? 42 : 20) // Hosts shows the build at once, Offices needs the list.
     await PAGES[name](...rest)
 }
 
@@ -246,8 +249,8 @@ function light(tab) {
 }
 
 // Office and demo builds briefly lock the history during the final step.
-async function whatWasMade() {
-    for (let tries = 20; ; tries--) {
+async function whatWasMade(tries = 20) {
+    for (; ; tries--) {
         try {
             return await lines('history')
         } catch (error) {
@@ -258,12 +261,12 @@ async function whatWasMade() {
 }
 
 // Everything made here and not undone yet, newest first. Also feeds the pick lists.
-async function load() {
+async function load(tries) {
     if (!state.owner) {
         made = []
         return
     }
-    const {rows, text} = await whatWasMade()
+    const {rows, text} = await whatWasMade(tries)
     made = rows
     unreadable = text
     if (text) problem.textContent = text
