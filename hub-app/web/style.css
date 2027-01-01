@@ -231,3 +231,12 @@ main > .old { margin-top: 12px }
     .old td .actions { row-gap: 12px }
     .old tr:last-child { padding-bottom: 0 }
 }
+
+.call-results { max-width: 900px; margin: 16px 0 28px; border-top: 1px solid var(--line) }
+.check-row { display: grid; grid-template-columns: calc(25% - 16px) minmax(0, 1fr) auto; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line) }
+.check-row > :last-child { justify-self: end }
+.state .quiet { color: var(--ink); margin-right: 8px }
+@media (max-width: 900px) {
+    .check-row { grid-template-columns: 1fr auto; gap: 4px 12px }
+    .check-row > :nth-child(2) { grid-area: 2 / 1 / 3 / 3 }
+}

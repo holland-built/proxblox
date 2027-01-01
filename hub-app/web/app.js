@@ -137,7 +137,7 @@ function clearProblem() {
 
 async function request(path, body) {
     const response = await fetch('api/' + path, body && {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+        method: 'POST', ...(path === 'check' ? {signal: AbortSignal.timeout(45000)} : {}), headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
     })
     if (!response.ok) {
         const result = await response.json().catch(() => ({}))
@@ -152,6 +152,8 @@ async function json(path, body) {
 
 // Lines may arrive in pieces. Never offer a second click after an incomplete plan.
 async function lines(path, body = {}) {
+    // A repeated check of the same run must not accept a previous response.
+    if (path === 'check') body.attempt = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
     const response = await request(path, body)
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
     const rows = []
@@ -172,7 +174,7 @@ async function lines(path, body = {}) {
             }
             if (done) break
         }
-        if (!last) throw Error()
+        if (!last || path === 'check' && (last.done !== true || last.attempt !== body.attempt)) throw Error()
     } catch {
         throw Error('The connection stopped. Look at Undo before you try again: part of it may be done.')
     }
@@ -203,7 +205,7 @@ function plain(faults) {
 }
 
 // ---- pages ----
-const PAGES = {hosts, office, old, proxmox, demos, all, new: newDemo, demo: run => show(run), change, 'old-zone': oldZone, undo, name: rename}
+const PAGES = {hosts, office, 'office-check': run => show(run, false, true), old, proxmox, demos, all, new: newDemo, demo: run => show(run), change, 'old-zone': oldZone, undo, name: rename}
 
 async function start() {
     state = await json('state')
@@ -224,15 +226,18 @@ async function visit() {
     const jobs = ['hosts', 'office'].includes(name) ? (await json('hosts')).jobs : []
     known = jobs.filter(job => job.state === 'done').map(job => job.id)
     const watching = state.busy && jobs.some(job => (job.office || job.demo) && underway(job))
-    if (watching) state.busy = false
+    // Reopening a script can race a check still draining on the server.
+    // Wait for history to be available, then start a new check on this page.
+    const reopening = state.busy && ['demo', 'office-check'].includes(name)
+    if (watching || reopening) state.busy = false
     if (state.busy) {
         screen('A job is running')
         main.append(element('p', 'Wait for it to finish, then look again.'), button('Look again', start, ''))
         return
     }
     // The old zone is opened from Undo, from a demo or after a copy. It stays on that tab.
-    if (name !== 'old-zone' || !nav.querySelector('[aria-current]')) light({old: 'hosts', proxmox: 'hosts', demo: 'demos', new: 'demos', all: 'demos', 'old-zone': 'undo'}[name] || name)
-    if (!watching || name === 'office') await load() // Hosts shows the build at once, Offices needs the list.
+    if (name !== 'old-zone' || !nav.querySelector('[aria-current]')) light({'office-check': 'office', old: 'hosts', proxmox: 'hosts', demo: 'demos', new: 'demos', all: 'demos', 'old-zone': 'undo'}[name] || name)
+    if (!watching || name === 'office') await load(reopening ? 42 : 20) // Hosts shows the build at once, Offices needs the list.
     await PAGES[name](...rest)
 }
 
@@ -244,8 +249,8 @@ function light(tab) {
 }
 
 // Office and demo builds briefly lock the history during the final step.
-async function whatWasMade() {
-    for (let tries = 20; ; tries--) {
+async function whatWasMade(tries = 20) {
+    for (; ; tries--) {
         try {
             return await lines('history')
         } catch (error) {
@@ -256,12 +261,12 @@ async function whatWasMade() {
 }
 
 // Everything made here and not undone yet, newest first. Also feeds the pick lists.
-async function load() {
+async function load(tries) {
     if (!state.owner) {
         made = []
         return
     }
-    const {rows, text} = await whatWasMade()
+    const {rows, text} = await whatWasMade(tries)
     made = rows
     unreadable = text
     if (text) problem.textContent = text
@@ -342,9 +347,12 @@ async function hosts() {
             jobs.replaceChildren(...info.jobs.filter(job => job.state !== 'done').map(jobBlock))
             const done = info.jobs.filter(job => job.state === 'done' && info.now - job.ended < 120).sort((a, b) => b.ended - a.ended)[0]
             news.textContent = !done ? '' : done.kind === 'build' ? done.name + ' is ready.' + (done.text ? ' ' + done.text : '') : done.name + (done.kind === 'remove' ? ' is removed.' : ' is on.')
-            if (done?.office) news.replaceChildren(done.office.name + ' office is ready. ', link('See your offices', 'office'))
+            if (done?.office) {
+                const office = made.find(row => row.job === 'office' && row.server === done.name && row.zone === done.office.zone)
+                news.replaceChildren('Built. Check whether the ' + done.office.name + ' office is ready. ', office ? link('Open it', 'office-check/' + office.run) : link('See your offices', 'office'))
+            }
             if (done?.demo && done.run && demosMade().some(row => row.run === done.run))
-                news.replaceChildren(done.demo.name + ' demo is ready. ', link('Open it', 'demo/' + done.run))
+                news.replaceChildren('Built. Check whether the ' + done.demo.name + ' demo is ready. ', link('Open it', 'demo/' + done.run))
             if (done?.kind === 'remove') {
                 news.replaceChildren(...info.jobs.filter(job => job.kind === 'remove' && job.state === 'done' && info.now - job.ended < 120)
                     .map(job => element('span', [element('span', job.name + ' is removed.'), button('Build it again', async () => {
@@ -381,7 +389,7 @@ async function hosts() {
         try {
             const next = await json('hosts')
             if (!rows.isConnected) return
-            const finished = next.jobs.filter(job => job.demo && job.state === 'done' && !known.includes(job.id))
+            const finished = next.jobs.filter(job => (job.demo || job.office) && job.state === 'done' && !known.includes(job.id))
             if (finished.length) {
                 await load()
                 if (!rows.isConnected) return
@@ -542,7 +550,7 @@ async function office(id) {
     if (rows.length || coming.length) layout.append(group('mine', group('actions', element('h2', 'Your offices')),
         ...coming.map(job => element('p', [job.office.name + ' office is being built. ', link('See how far it is', 'hosts', 'quiet', job.office.name)])),
         ...(rows.length ? [table(['Office', 'Host', 'Network', 'DNS zone', 'Made', ''], rows.map(row =>
-            [element('b', row.what), row.server, element('span', row.block, 'num'), row.zone, when(row), group('actions', undoOne(row))]))] : [])))
+            [element('b', row.what), row.server, element('span', row.block, 'num'), row.zone, when(row), group('actions', link('Check', 'office-check/' + row.run, 'quiet', row.what), undoOne(row))]))] : [])))
     if (!setup.ready) return left.append(...noProxmox(setup))
     if (id && !previous?.office) throw Error('That job is no longer listed. Start again from Offices.')
     const {hosts: available, next, problem} = await json('host-list')
@@ -737,7 +745,7 @@ function hostRow(row) {
     const online = row.on && row.state === 'online'
     const status = job && underway(job) ? {start: 'Turning on', remove: 'Being removed'}[job.kind] || 'Busy' : !row.vmid || row.gone ? 'Not on Proxmox' : row.on ? 'On' : 'Off'
     const offline = row.on && row.vmid && !online && !listed.problem ? [element('span', 'The Portal does not see it', 'soft')] : []
-    const acts = []
+    const acts = [checkHost(row, services)]
     if (online && !state.practice) {
         const portal = element('a', 'Open in Portal', 'quiet')
         Object.assign(portal, {href: 'https://csp.infoblox.com/', target: '_blank', rel: 'noreferrer'})
@@ -955,7 +963,7 @@ function all() {
     screen('All my demos', group('right', link('New demo', 'new', 'link primary')))
     if (!rows.length) return main.append(element('p', 'You have no demos.'))
     main.append(table(['Name', 'Made', 'State', ''], rows.map(row => [
-        row.what, when(row), row.state === 'built' ? 'Ready' : 'Stopped part way',
+        row.what, when(row), row.state === 'built' ? 'Built' : 'Stopped part way',
         group('actions', link('Open', 'demo/' + row.run, 'link', row.what), undoDemo(row, 'quiet'))
     ])))
 }
@@ -1371,7 +1379,9 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
         input.onkeydown = event => { if (event.key === 'Enter' && !act.disabled) act.click() }
         main.append(group('typed', label))
     }
-    main.append(group('actions', act, button('Cancel', () => history.back())))
+    const cancel = button('Cancel', () => history.back())
+    main.append(group('actions', act, cancel))
+    if (clearing && ['office', 'end'].includes(fields.job)) cancel.id = 'cancel-undo'
 }
 
 // A move or its undo that did only part of the work: what is where now, and why.
@@ -1398,7 +1408,7 @@ function told(row) {
     if (row.job === 'move') return ['Networks on another server', (row.state === 'clearing' ? 'Not put back yet: ' : '') + text +
         ({partial: '. Not everything was moved', building: '. This stopped part way'}[row.state] || ''), row.state === 'built' ? 'These networks now get their addresses from the new server.' : '']
     if (row.state !== 'built') return ['Stopped part way', row.what + '. Undo it, then try again.', '']
-    if (row.job === 'office') return ['New branch office', text, 'The network, DHCP and DNS are ready.']
+    if (row.job === 'office') return ['New branch office', text, 'The network, DHCP and DNS are set up.']
     if (row.job === 'one') {
         const [, name, value] = text.match(/^\S+ (\S+) → (.+)$/) || []
         if (name) return ['A new name', name + ' → ' + value, 'I added ' + name.split('.')[0] + ' a moment ago, and here it is.']
@@ -1484,33 +1494,125 @@ function portal(demo, kind, title) {
     return node
 }
 
-// ask: true for the first name, or the name and address of one added since.
-async function show(run, ask = false) {
-    const row = demosMade().find(item => item.run === run)
-    if (!row) return demosMade().length ? all() : newDemo()
-    choose(run)
-    screen(row.what, undoDemo(row), group('right', link('All my demos', 'all'), link('New demo', 'new')))
-    const result = await lines('check', {run, ask: !!ask, ...(ask.name ? ask : {})})
+function hostMessage(health) {
+    return ({
+        offline: 'The host is offline. Turn it on in Hosts and check again.',
+        starting: 'Services are starting. Wait about 2 minutes and check again.',
+        missing: 'A service is missing. Check the host’s services in the Portal.',
+        stopped: 'A service is not running. Start it in the Portal and check again.'
+    })[health] || 'Could not verify the host. Check the Portal connection and try again.'
+}
+
+function checkHost(row, services) {
+    const note = element('span')
+    note.role = 'status'
+    note.tabIndex = -1
+    const check = button('Check', async () => {
+        note.textContent = 'Checking…'
+        let result
+        try {
+            result = await lines('check', {host: row.name, required: row.services.join(',')})
+        } catch { /* No partial result counts. */ }
+        const health = result?.ok === true && result.server === row.name && result.health
+        note.textContent = health === 'passed' && services ? row.name + ' is online, with ' + services + ' running.' : hostMessage(health)
+        focusAfter = note
+    }, 'quiet', row.name)
+    return group('actions', check, note)
+}
+
+function results(row, result, branch) {
+    const {demo, health, proof, span} = result
+    const [name, address] = demo?.names?.[branch ? 1 : 0] || []
+    const complete = branch ? [6, 7].includes(demo?.made) && demo.names.length === 3 &&
+        demo.names[1][0] === 'printer' && demo.block === row.block && span :
+        demo?.made === demo?.names.length + 3 && result.rows.filter(item => item.state === 'ok' && item.step !== 'prove').length === demo.made
+    const passed = complete && result.ok === true && result.done === true && result.run === row.run && result.ready === true &&
+        result.setup === true && health === 'passed' && proof === 'passed' && demo?.server && demo.server === row.server &&
+        demo.ip && demo.zone && (!row.zone || demo.zone === row.zone) && name && address && !result.rows.some(item => item.state === 'fail')
+    const headline = passed ? branch ? 'DNS is ready to show.' : 'Ready to show.' : 'Not ready to show.'
+    const help = !demo ? 'Check the saved records in Undo and try again.' : !demo.server ? 'Choose a host with DNS when you build a demo.' :
+        health !== 'passed' ? hostMessage(health) :
+        proof === 'starting' ? hostMessage('starting') :
+        proof === 'unreachable' ? 'This Mac got no answer. Check the VPN and the route to the host, then try again.' :
+        proof === 'wrong' ? 'DNS gave the wrong answer. Check the name and address in the Portal.' :
+        'Check the saved records in the Portal and try again.'
+    const message = passed ? branch ? 'DHCP is set up. No device was tested.' : '' : help
+    const stamp = 'Checked at ' + clock(new Date()) + '.'
+    const status = element('p', [element('span', headline, passed ? 'ok' : 'bad'), ' ', message, ' ', stamp, ' '], 'state soft')
+    const details = group('call-results')
+    const text = [headline, message, stamp]
+    function line(label, value, state) {
+        details.append(group('check-row', element('b', label), element('span', value), element('span', state, state === 'Passed' ? 'ok' : 'soft')))
+        text.push(label + ': ' + value + ' — ' + state)
+    }
+    if (demo?.server) {
+        line('Host', health === 'passed' ? demo.server + ' is online, with ' + (branch ? 'DNS and DHCP' : 'DNS') + ' running' : demo.server,
+            health === 'passed' ? 'Passed' : 'Not confirmed')
+        line('DNS', name ? name + '.' + demo.zone + (passed ? ' answers ' + address : '') : 'No name to check', passed ? 'Passed' : 'Not confirmed')
+        if (branch) line('DHCP', (span || 'Range') + (result.setup ? ' is set up' : ''), result.setup ? 'Not tried with a device' : 'Not confirmed')
+    }
+    const note = element('span')
+    note.role = 'status'
+    status.append(button('Check again', () => show(row.run, false, branch)), ' ', button('Copy the results', async () => {
+        try {
+            await navigator.clipboard.writeText(text.filter(Boolean).join('\n'))
+            note.textContent = ' Copied.'
+        } catch {
+            note.textContent = ' Select the results and copy them manually.'
+        }
+    }), note)
+    status.id = 'call-state'
+    main.querySelector('h1').setAttribute('aria-describedby', status.id)
+    main.append(status, details)
+    if (passed) setTimeout(() => {
+        if (!status.isConnected) return
+        status.replaceChildren('This check has expired. ', button('Check again', () => show(row.run, false, branch)))
+        details.remove()
+    }, 120000)
+}
+
+async function show(run, ask = false, branch = false) {
+    const row = made.find(item => item.run === run && item.job === (branch ? 'office' : 'demo'))
+    if (!row) return branch ? office() : demosMade().length ? all() : newDemo()
+    if (branch) {
+        const undo = undoOne(row)
+        undo.textContent = 'Undo this office'
+        undo.removeAttribute('aria-label')
+        undo.className = ''
+        screen(row.what + ' office', undo, group('right', link('All my offices', 'office')))
+    } else {
+        choose(run)
+        screen(row.what, undoDemo(row), group('right', link('All my demos', 'all'), link('New demo', 'new')))
+    }
+    let result
+    try {
+        result = await lines('check', {run, meeting: true, ask: !!ask && !branch, ...(ask.name ? ask : {})})
+    } catch {
+        main.append(element('p', 'Not ready to show. Could not finish the check. Check your connection and try again.', 'bad'), button('Check again', () => show(row.run, false, branch)))
+        return
+    }
     const {demo} = result
     const built = row.state === 'built'
-    const status = element('p', '', 'state')
-    if (result.ready && built) status.append(element('span', 'Ready to show.', 'ok'), ' ', element('span', 'Everything was found in the ' + where() + ' at ' + clock(new Date()) + '.', 'soft'))
-    else {
-        status.append(element('span', built ? 'Not ready to show.' : row.state === 'clearing' ? 'Undo stopped part way. Undo this demo again to finish.' : 'The build stopped part way. Undo this demo and build it again.', 'bad'))
-        const faults = result.rows.filter(item => item.state === 'fail' && item.step !== 'prove').map(item => item.text.replace(/\.?$/, '.'))
-        status.append(' ' + faults.slice(0, 2).join(' ') + (faults.length > 2 ? ' And ' + (faults.length - 2) + ' more.' : ''))
-    }
-    status.append(' ', button('Check again', visit))
-    main.append(status)
+    if (built) results(row, result, branch)
+    else main.append(element('p', row.state === 'clearing' ? 'Undo stopped part way. Undo this demo again to finish.' : 'The build stopped part way. Undo it and build it again.', 'bad'))
+    for (const fault of result.rows.filter(item => item.state === 'fail' && item.step !== 'prove'))
+        main.append(element('p', fault.text, 'bad'))
     for (const item of result.unconfirmed || []) {
         main.append(group('actions', element('p', 'If you checked that ' + item.text + ' was never made, this removes only its entry from the list.'),
             button('It was never made', () => review({job: 'demo', run, forget: item.mark}, {title: 'Check the entry', action: 'It was never made', path: 'clear',
                 done: () => go('demo/' + run, element('p', 'The entry is gone. You can undo the rest now.', 'ok'))}), 'quiet', item.text)))
     }
-    if (demo && built) script(demo, row, ask, result.rows.find(item => item.step === 'prove'))
+    if (demo && built && (!branch || result.span && demo.names.length === 3)) {
+        let answer = result.rows.find(item => item.step === 'prove')
+        if (ask === true && result.ok && result.proof === 'passed') {
+            const [name, ip] = demo.names[branch ? 1 : 0]
+            answer = {state: 'ok', text: demo.server + ' answered: ' + name + '.' + demo.zone + ' is at ' + ip}
+        }
+        script(demo, row, ask, answer, result.span)
+    }
 }
 
-function script(demo, row, ask, answer) {
+function script(demo, row, ask, answer, span) {
     const toggle = element('button', '', 'quiet')
     const list = element('ol', '', 'walk')
     const columns = group('cols soft', ...['', 'Show', 'Look for', 'You could say', ''].map(text => element('span', text)))
@@ -1534,6 +1636,18 @@ function script(demo, row, ask, answer) {
         list.append(element('li', [element('span', String(++n), 'number'), element('h3', title), see,
             element('p', say && '“' + say + '”', 'soft say'), group('act', ...actions)]))
         return see
+    }
+    if (row.job === 'office') {
+        main.classList.remove('no-notes')
+        step('The network', demo.block, 'This is the whole ' + row.what + ' office, made from one form.')
+        step('DHCP', span, 'Devices in the office get their addresses here.')
+        step('The names', 'router, printer, files', 'The office equipment already has names.')
+        const live = step('A live answer', 'Where is printer.' + demo.zone + '?', 'This answer comes from the server in the ' + row.what + ' office.',
+            button('Ask it now', () => show(row.run, true, true), ''))
+        if (ask) reply(live)
+        main.append(group('ask', element('h2', 'If they ask'), ...[['Add a name', 'name'], ['Add a network', 'subnet'], ['Move DHCP', 'move'], ['Add many names', 'many']]
+            .map(([label, id]) => link(label, changePath(id), 'link'))), columns, list)
+        return
     }
     step('The site', demo.space, 'This is your ' + demo.region + ' site, separate from the others.', portal(demo, 'site', 'The site'))
     step('The addresses', demo.block, 'The whole region sits in this one block.', portal(demo, 'block', 'The addresses'))
@@ -1591,6 +1705,17 @@ async function compare(demo) {
     focusAfter = title
 }
 
+function cancelUndo(event) {
+    if (working) return
+    const cancel = find('#cancel-undo')
+    if (!cancel) return
+    if (event.key === 'Escape' || event.type === 'click' &&
+        (event.target.matches('html, body, main, main > .actions') || event.target.closest('header') && !event.target.closest('a')))
+        cancel.click()
+}
+addEventListener('click', cancelUndo)
+addEventListener('keydown', cancelUndo)
+addEventListener('pageshow', event => { if (event.persisted && find('.call-results')) work(visit) })
 addEventListener('popstate', () => {
     if (working) again = true
     else if (state) work(visit)

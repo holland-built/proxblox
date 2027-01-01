@@ -10,7 +10,7 @@ ROOT = APP.parent
 sys.path[:0] = [str(APP), str(ROOT / "scripts")]
 import hosts, portal, site_retag
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
          "/style.css": ("web/style.css", "text/css"), "/icon.svg": ("icon.svg", "image/svg+xml"),
          "/inter.woff2": ("web/inter.woff2", "font/woff2")}
@@ -27,9 +27,9 @@ DHCP = r"dhcp/(ha_group|host)/[A-Za-z0-9_-]{1,64}"
 REGION = hosts.REGION
 HELP = "Add your Infoblox Portal API key: save just the key in a plain text file named .proxblox-key in your home folder, then open Holland Hub again."
 UNEXPECTED = "Proxblox stopped unexpectedly. Look at Undo before you try again."
-SECRET = re.compile(r"\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
+SECRET = re.compile(r"[A-Za-z0-9._~+/-]+\.ibjt\b|\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
 FIELDS = dict.fromkeys("step state text id run name region server ip job when what call space zone block".split(), str)
-FIELDS.update(kind=str, pair=str, target=bool, done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
+FIELDS.update(attempt=str, health=str, proof=str, setup=bool, span=str, kind=str, pair=str, target=bool, done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
 MAX_CSV = 512 * 1024
 HOST_JOBS = {"host-settings": "save_settings", "host-build": "build", "host-start": "turn_on", "host-remove": "remove",
              "host-old": "old", "host-keep": "keep", "host-clear": "clear_old",
@@ -237,9 +237,16 @@ def command(action, body, files):
     elif action == "names":
         args = ["move", "names"]
     elif action == "check":
+        attempt = ["--attempt=" + field(body, "attempt", r"[0-9a-f]{32}")] if "attempt" in body else []
+        if "host" in body:
+            host = field(body, "host", r"[A-Za-z0-9-]{1,63}")
+            required = field(body, "required", r"[a-z0-9_,]{1,256}", True)
+            return ["demo", "check", "--host-check=" + host, "--required=" + required, *attempt, "--json"], False, False
         if type(body.get("ask", False)) is not bool:
             raise ValueError("Choose whether to ask the server.")
-        args = ["demo", "check", "--run=" + field(body, "run", RUN)]
+        args = ["demo", "check", "--run=" + field(body, "run", RUN), *attempt]
+        if body.get("meeting") is True:
+            args.append("--meeting")
         if body.get("ask"):
             args.append("--ask")
             name = field(body, "name", r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*", True)

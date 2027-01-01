@@ -144,6 +144,7 @@ class Server(unittest.TestCase):
         line = json.dumps(dict(text="Authorization: abc, token xyz", server=long, ip="fictional", dns=True))
         got = server.plain(line, ("fictional",))
         self.assertEqual(got["server"], long)
+        self.assertNotIn("fictional.ibjt", str(server.plain(json.dumps(dict(text="fictional.ibjt")))))
         for word in ("abc", "xyz", "fictional"):
             self.assertNotIn(word, str(got))
         for bad in (dict(dns=1), dict(ready="yes"), dict(demo={"names": [42]}),
@@ -722,6 +723,50 @@ class PracticeHosts(unittest.TestCase):
 
     demo_build = dict(demo=dict(name="acme", region="Europe"), services=["dns", "dhcp"], request="ab" * 12)
 
+    def test_office_check(self):
+        self.request("host-office", self.office)
+        done = self.wait("done", "failed")
+        record, = self.http.hosts.office_records(done)
+        body = dict(run=record["run"], meeting=True, attempt="a" * 32)
+        before = Practice.objects(self)
+        result = self.request("check", body)
+        self.assertTrue(result["ready"], self.lines)
+        self.assertEqual(result["attempt"], body["attempt"])
+        self.assertEqual(before, Practice.objects(self))
+        self.assertEqual(record, self.http.hosts.office_records(done)[0])
+        saved = self.root / "practice" / "runs" / (record["run"] + ".json")
+        for broken in ("{", json.dumps(dict(record, made=record["made"][:-1])), json.dumps(dict(record, status="partial"))):
+            saved.write_text(broken)
+            self.assertFalse(self.request("check", body).get("ready"))
+        saved.write_text(json.dumps(record))
+        Practice.undo(self, dict(job="office", run=record["run"]))
+        self.assertFalse(self.request("check", body).get("ready"))
+
+    def test_interrupted_check(self):
+        fields = dict(DEMO, job="demo", server="alex-251")
+        run = self.request("start", Practice.planned(self, fields))["run"]
+        body = dict(run=run, meeting=True)
+        self.assertTrue(self.request("check", body)["ready"])
+        # Interrupt the read-only child as the app does at shutdown.
+        original = server.subprocess.Popen
+        def interrupt(args, **kwargs):
+            process = original(args, **kwargs)
+            if args[:3] == ["./niosx", "demo", "check"]:
+                process.terminate()
+            return process
+        with patch.object(server.subprocess, "Popen", interrupt):
+            stopped = self.request("check", body)
+        self.assertFalse(stopped["ok"])
+        self.assertFalse(stopped.get("ready"))
+        self.http.shutdown()
+        self.http.server_close()
+        self.http = server.serve(("127.0.0.1", 0), self.root, self.key)
+        threading.Thread(target=self.http.serve_forever, args=(.02,), daemon=True).start()
+        self.addCleanup(self.http.server_close)
+        self.addCleanup(self.http.shutdown)
+        self.assertTrue(self.request("check", body)["ready"])
+        Practice.undo(self, dict(job="demo", run=run))
+
     def test_demo_build(self):
         body = dict(self.demo_build, demo=dict(name="office-visit", region="Europe"))
         first = self.request("host-build", body)
@@ -729,6 +774,7 @@ class PracticeHosts(unittest.TestCase):
         self.request("host-build", dict(body, request="cd" * 12), 400)
         done = self.wait("done", "failed")
         self.assertEqual(done["state"], "done", done)
+        self.assertTrue(self.request("check", dict(run=done["run"], meeting=True))["ready"], self.lines)
         self.assertEqual(len(done["times"]), 6)
         self.assertEqual(len(self.http.hosts.jobs), 1)
         self.assertEqual(self.request("office-options", {})["network"], "198.51.100.0/24")
