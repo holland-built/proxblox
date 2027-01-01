@@ -147,6 +147,37 @@ practice.request = request
             self.assertEqual(data, json.loads(self.store.read_text()))
             row[key] = value
 
+    def test_preview_does_not_authorize_changed_objects_or_hosts(self):
+        self.prepare()
+        args = ["--demo=" + self.demo, "--direction=forward"]
+        check = self.cli("network", "lesson-plan", *args)["check"]
+        data = json.loads(self.store.read_text())
+        original = self.store.read_text()
+        # A range added by someone else after review must not come along.
+        foreign = dict(data[self.ids[1]], tags={}, start="192.0.2.225", end="192.0.2.230")
+        data["ipam/range/foreign"] = foreign
+        self.store.write_text(json.dumps(data))
+        self.cli("network", "lesson-apply", *args, "--check=" + check, error="Cannot confirm")
+        self.assertEqual(data, json.loads(self.store.read_text()))
+        self.store.write_text(original)
+        machines = self.data / "machines.json"
+        state = json.loads(machines.read_text())
+        state["machines"][-1]["status"] = "stopped"
+        machines.write_text(json.dumps(state))
+        self.cli("network", "lesson-apply", *args, "--check=" + check, error="Turn on")
+        self.assertEqual(original, self.store.read_text())
+        self.undo()
+
+    def test_split_reading_without_a_recorded_move(self):
+        self.prepare()
+        data = json.loads(self.store.read_text())
+        data[self.ids[0]]["dhcp_host"] = "dhcp/host/6"
+        self.store.write_text(json.dumps(data))
+        self.cli("network", "lesson-read", "--demo=" + self.demo, error="disagree")
+        self.change("forward", error="disagree")
+        self.assertEqual(data, json.loads(self.store.read_text()))
+        self.undo()
+
     def test_undo_while_away(self):
         self.prepare()
         self.change("forward")
