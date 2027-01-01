@@ -95,7 +95,9 @@ async function faults({page, calls, see, check, press, go, fill, heading, agree,
         await see('It will be called sample-s-ren-co.')
         await fill('Customer or call name', 'A very long customer name that goes on')
         await agree('Build demo')
-        await see('Ready to show.')
+        await see('Not ready to show.')
+        await see(/Choose a host with DNS/)
+        assert.equal(await page.getByText('Ready to show.', {exact: true}).count(), 0, 'no proof without a host')
         assert.equal(await page.locator('.walk .number').count(), 4, 'no server, no live answer')
     })
     await wrong('state', state({practice: false, account: 'Sample account'}), async () => {

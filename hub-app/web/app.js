@@ -1378,22 +1378,7 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
     }
     const cancel = button('Cancel', () => history.back())
     main.append(group('actions', act, cancel))
-    if (clearing && ['office', 'end'].includes(fields.job)) {
-        const dismiss = event => {
-            if (!cancel.isConnected || working) return
-            if (event.key === 'Escape' || event.type === 'click' && [document.body, main, document.documentElement].includes(event.target))
-                cancel.click()
-        }
-        const scope = new AbortController()
-        for (const type of ['keydown', 'click']) document.addEventListener(type, dismiss, {signal: scope.signal})
-        const observer = new MutationObserver(() => {
-            if (!cancel.isConnected) {
-                scope.abort()
-                observer.disconnect()
-            }
-        })
-        observer.observe(main, {childList: true})
-    }
+    if (clearing && ['office', 'end'].includes(fields.job)) cancel.id = 'cancel-undo'
 }
 
 // A move or its undo that did only part of the work: what is where now, and why.
@@ -1420,7 +1405,7 @@ function told(row) {
     if (row.job === 'move') return ['Networks on another server', (row.state === 'clearing' ? 'Not put back yet: ' : '') + text +
         ({partial: '. Not everything was moved', building: '. This stopped part way'}[row.state] || ''), row.state === 'built' ? 'These networks now get their addresses from the new server.' : '']
     if (row.state !== 'built') return ['Stopped part way', row.what + '. Undo it, then try again.', '']
-    if (row.job === 'office') return ['New branch office', text, 'The network, DHCP and DNS are ready.']
+    if (row.job === 'office') return ['New branch office', text, 'The network, DHCP and DNS are set up.']
     if (row.job === 'one') {
         const [, name, value] = text.match(/^\S+ (\S+) → (.+)$/) || []
         if (name) return ['A new name', name + ' → ' + value, 'I added ' + name.split('.')[0] + ' a moment ago, and here it is.']
@@ -1710,6 +1695,16 @@ async function compare(demo) {
     focusAfter = title
 }
 
+function cancelUndo(event) {
+    if (working) return
+    const cancel = find('#cancel-undo')
+    if (!cancel) return
+    if (event.key === 'Escape' || event.type === 'click' &&
+        (event.target.matches('html, body, main, main > .actions') || event.target.closest('header') && !event.target.closest('a')))
+        cancel.click()
+}
+addEventListener('click', cancelUndo)
+addEventListener('keydown', cancelUndo)
 addEventListener('pageshow', event => { if (event.persisted && find('.call-results')) work(visit) })
 addEventListener('popstate', () => {
     if (working) again = true
