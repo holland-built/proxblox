@@ -1,8 +1,8 @@
-// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed|host|hostkeys|hostfaults|purpose|purposekeys|office|move|movekeys|old]
+// node hub-app/tests/page.mjs [webkit|chromium WIDTH mouse|keyboard|faults|mixed|host|hostkeys|hostfaults|purpose|purposekeys|office|move|movekeys|lesson|lessonkeys|old]
 // The page on its own practice server: one whole call, what goes wrong, or several demos. Without arguments, all of them, 4 at a time.
 import assert from 'node:assert/strict'
 import {execFile, spawn} from 'node:child_process'
-import {existsSync, mkdtempSync, readdirSync, rmSync} from 'node:fs'
+import {existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {begin, hands, playwright, wholeCall, wholePurpose, wholeHost, wholeOffice, wholeOld, wholeMove} from './call.mjs'
@@ -10,7 +10,7 @@ import {begin, hands, playwright, wholeCall, wholePurpose, wholeHost, wholeOffic
 const [, self, engine, width, how] = process.argv
 if (!engine) {
     const jobs = ['webkit', 'chromium'].flatMap(engine => [1440, 1280, 390, 320].flatMap(width =>
-        ({1440: ['mouse', 'keyboard', 'faults', 'mixed', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'purpose', 'purposekeys', 'office', 'old'], 390: ['mouse', 'keyboard', 'faults', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'purpose', 'purposekeys', 'office', 'old'], 320: ['mouse', 'host', 'move', 'movekeys', 'purpose', 'office', 'old']}[width] || ['mouse']).map(how => [engine, width, how])))
+        ({1440: ['mouse', 'keyboard', 'faults', 'mixed', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'purpose', 'purposekeys', 'office', 'lesson', 'lessonkeys', 'old'], 390: ['mouse', 'keyboard', 'faults', 'host', 'hostkeys', 'hostfaults', 'move', 'movekeys', 'purpose', 'purposekeys', 'office', 'lessonkeys', 'old'], 320: ['mouse', 'host', 'move', 'movekeys', 'purpose', 'office', 'lesson', 'old']}[width] || ['mouse']).map(how => [engine, width, how])))
     let failed = 0
     await Promise.all([1, 2, 3, 4].map(async () => {
         while (jobs.length) {
@@ -56,6 +56,7 @@ try {
     else if (how === 'office') await wholeOffice(hand)
     else if (how === 'old') await wholeOld(hand)
     else if (how.startsWith('host')) await wholeHost(hand)
+    else if (how.startsWith('lesson')) await lesson(hand)
     else if (how.startsWith('move')) await wholeMove(hand, data + '/practice/')
     else if (how === 'faults' || how === 'mixed') {
         await open('#/demos')()
@@ -418,4 +419,73 @@ async function hostFaults({page, idle, fill, see, check, press, go, heading, ope
         await see('9 min so far')
         await check()
     })
+}
+
+async function lesson({page, go, fill, agree, see, press, heading, check, idle}) {
+    await page.getByRole('link', {name: 'Move DHCP here: sample-254'}).waitFor()
+    const path = data + '/practice/machines.json'
+    const state = JSON.parse(readFileSync(path))
+    for (const n of [255, 256]) state.machines.push({...state.machines[2], id: n, name: 'sample-' + n,
+        portal: 'sample-' + n, ip: '192.0.2.' + (n - 220)})
+    writeFileSync(path, JSON.stringify(state))
+    await go('Demos')
+    await heading('Prepare a customer demo')
+    await fill('Customer or call name', 'Relay')
+    await agree('Build demo')
+    await heading('The site')
+    const route = '**/api/lesson'
+    await page.route(route, async req => {
+        const response = await req.fetch()
+        const rows = (await response.text()).trim().split('\n')
+        await req.fulfill({response, body: [rows[0], rows.at(-1)].join('\n') + '\n'})
+    }, {times: 1})
+    await press('Move DHCP')
+    await see(/Build another host with DHCP/)
+    await press('Move DHCP')
+    await page.getByLabel('Start on').selectOption('sample-255')
+    await page.getByLabel('Move to').selectOption('sample-256')
+    await press('See the plan')
+    await heading('Check the practice network')
+    await page.keyboard.press('Escape')
+    await heading('The site')
+    await press('Move DHCP')
+    assert.equal(await page.getByLabel('Start on').inputValue(), 'sample-255')
+    assert.equal(await page.getByLabel('Move to').inputValue(), 'sample-256')
+    await agree('Prepare network')
+    await see('DHCP is running. No device was tested.')
+    await press('Move DHCP: to sample-256')
+    await heading('Check before you move')
+    await page.locator('header b').click()
+    await heading('The site')
+    await press('Move DHCP: to sample-256')
+    await press('Move DHCP')
+    await see('Network on sample-255, range on sample-255')
+    await see('Network and range on sample-256 with DHCP running')
+    await check()
+    await page.reload()
+    await heading('The site')
+    await idle()
+    assert.equal(await page.getByText('Before', {exact: true}).count(), 0)
+    for (const fault of ['stale', 'missing']) {
+        await page.route(route, async req => {
+            const response = await req.fetch()
+            const rows = (await response.text()).trim().split('\n').map(row => JSON.parse(row))
+            if (fault === 'stale') rows.at(-1).attempt = '0'.repeat(32)
+            else rows.splice(1, 1)
+            await req.fulfill({response, body: rows.map(row => JSON.stringify(row)).join('\n') + '\n'})
+        }, {times: 1})
+        await press('Check again')
+        await see(/DHCP not confirmed/)
+        assert.equal(await page.getByRole('button', {name: /^Move back/}).count(), 0)
+        assert.equal(await page.getByText('After', {exact: true}).count(), 0)
+    }
+    await press('Check again')
+    await press('Move back: to sample-255')
+    await press('Move back')
+    await see('Network and range on sample-255 with DHCP running')
+    await press('Undo this demo')
+    await see('10 things will be removed.')
+    await press('Undo this demo')
+    await heading('Nothing of yours is left for relay')
+    await check()
 }

@@ -1,3 +1,9 @@
+# 1.11.0
+
+- Show DHCP moving between two of your hosts from a customer demo. Open the demo and choose Move DHCP under If they ask.
+- See which host runs the practice network before and after, then move it back.
+- It only moves the practice network that demo made. Undo removes it and keeps both hosts. No device is tested.
+
 # 1.10.0
 
 - Branch offices are now under Demos, and the Offices tab is gone. Make one with **New branch office**, then check, open or undo it from the same list.
