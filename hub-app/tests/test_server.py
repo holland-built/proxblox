@@ -144,6 +144,7 @@ class Server(unittest.TestCase):
         line = json.dumps(dict(text="Authorization: abc, token xyz", server=long, ip="fictional", dns=True))
         got = server.plain(line, ("fictional",))
         self.assertEqual(got["server"], long)
+        self.assertNotIn("fictional.ibjt", str(server.plain(json.dumps(dict(text="fictional.ibjt")))))
         for word in ("abc", "xyz", "fictional"):
             self.assertNotIn(word, str(got))
         for bad in (dict(dns=1), dict(ready="yes"), dict(demo={"names": [42]}),
@@ -740,6 +741,31 @@ class PracticeHosts(unittest.TestCase):
         saved.write_text(json.dumps(record))
         Practice.undo(self, dict(job="office", run=record["run"]))
         self.assertFalse(self.request("check", body).get("ready"))
+
+    def test_interrupted_check(self):
+        fields = dict(DEMO, job="demo", server="alex-251")
+        run = self.request("start", Practice.planned(self, fields))["run"]
+        body = dict(run=run, meeting=True)
+        self.assertTrue(self.request("check", body)["ready"])
+        # Interrupt the read-only child as the app does at shutdown.
+        original = server.subprocess.Popen
+        def interrupt(args, **kwargs):
+            process = original(args, **kwargs)
+            if args[:3] == ["./niosx", "demo", "check"]:
+                process.terminate()
+            return process
+        with patch.object(server.subprocess, "Popen", interrupt):
+            stopped = self.request("check", body)
+        self.assertFalse(stopped["ok"])
+        self.assertFalse(stopped.get("ready"))
+        self.http.shutdown()
+        self.http.server_close()
+        self.http = server.serve(("127.0.0.1", 0), self.root, self.key)
+        threading.Thread(target=self.http.serve_forever, args=(.02,), daemon=True).start()
+        self.addCleanup(self.http.server_close)
+        self.addCleanup(self.http.shutdown)
+        self.assertTrue(self.request("check", body)["ready"])
+        Practice.undo(self, dict(job="demo", run=run))
 
     def test_demo_build(self):
         body = dict(self.demo_build, demo=dict(name="office-visit", region="Europe"))
