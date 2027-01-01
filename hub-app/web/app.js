@@ -152,6 +152,8 @@ async function json(path, body) {
 
 // Lines may arrive in pieces. Never offer a second click after an incomplete plan.
 async function lines(path, body = {}) {
+    // A repeated check of the same run must not accept a previous response.
+    if (path === 'check') body.attempt = crypto.randomUUID().replaceAll('-', '')
     const response = await request(path, body)
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
     const rows = []
@@ -172,7 +174,7 @@ async function lines(path, body = {}) {
             }
             if (done) break
         }
-        if (!last) throw Error()
+        if (!last || path === 'check' && (last.done !== true || last.attempt !== body.attempt)) throw Error()
     } catch {
         throw Error('The connection stopped. Look at Undo before you try again: part of it may be done.')
     }
@@ -342,7 +344,10 @@ async function hosts() {
             jobs.replaceChildren(...info.jobs.filter(job => job.state !== 'done').map(jobBlock))
             const done = info.jobs.filter(job => job.state === 'done' && info.now - job.ended < 120).sort((a, b) => b.ended - a.ended)[0]
             news.textContent = !done ? '' : done.kind === 'build' ? done.name + ' is ready.' + (done.text ? ' ' + done.text : '') : done.name + (done.kind === 'remove' ? ' is removed.' : ' is on.')
-            if (done?.office) news.replaceChildren(done.office.name + ' office is ready for checks. ', link('See your offices', 'office'))
+            if (done?.office) {
+                const office = made.find(row => row.job === 'office' && row.server === done.name && row.zone === done.office.zone)
+                news.replaceChildren(done.office.name + ' office is ready for checks. ', office ? link('Open it', 'office-check/' + office.run) : link('See your offices', 'office'))
+            }
             if (done?.demo && done.run && demosMade().some(row => row.run === done.run))
                 news.replaceChildren(done.demo.name + ' demo is ready. Check it before the call. ', link('Open it', 'demo/' + done.run))
             if (done?.kind === 'remove') {
@@ -381,7 +386,7 @@ async function hosts() {
         try {
             const next = await json('hosts')
             if (!rows.isConnected) return
-            const finished = next.jobs.filter(job => job.demo && job.state === 'done' && !known.includes(job.id))
+            const finished = next.jobs.filter(job => (job.demo || job.office) && job.state === 'done' && !known.includes(job.id))
             if (finished.length) {
                 await load()
                 if (!rows.isConnected) return
@@ -1371,7 +1376,24 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
         input.onkeydown = event => { if (event.key === 'Enter' && !act.disabled) act.click() }
         main.append(group('typed', label))
     }
-    main.append(group('actions', act, button('Cancel', () => history.back())))
+    const cancel = button('Cancel', () => history.back())
+    main.append(group('actions', act, cancel))
+    if (clearing && ['office', 'end'].includes(fields.job)) {
+        const dismiss = event => {
+            if (!cancel.isConnected || working) return
+            if (event.key === 'Escape' || event.type === 'click' && [document.body, main, document.documentElement].includes(event.target))
+                cancel.click()
+        }
+        const scope = new AbortController()
+        for (const type of ['keydown', 'click']) document.addEventListener(type, dismiss, {signal: scope.signal})
+        const observer = new MutationObserver(() => {
+            if (!cancel.isConnected) {
+                scope.abort()
+                observer.disconnect()
+            }
+        })
+        observer.observe(main, {childList: true})
+    }
 }
 
 // A move or its undo that did only part of the work: what is where now, and why.
@@ -1513,11 +1535,14 @@ function checkHost(row, services) {
 function results(row, result, branch) {
     const {demo, health, proof, span} = result
     const [name, address] = demo?.names?.[branch ? 1 : 0] || []
-    const passed = result.ok === true && result.done === true && result.run === row.run && result.ready === true &&
+    const complete = branch ? [6, 7].includes(demo?.made) && demo.names.length === 3 &&
+        demo.names[1][0] === 'printer' && demo.block === row.block && span :
+        demo?.made === demo?.names.length + 3 && result.rows.filter(item => item.state === 'ok' && item.step !== 'prove').length === demo.made
+    const passed = complete && result.ok === true && result.done === true && result.run === row.run && result.ready === true &&
         result.setup === true && health === 'passed' && proof === 'passed' && demo?.server && demo.server === row.server &&
-        demo.zone && name && address && (!branch || span) && !result.rows.some(item => item.state === 'fail')
+        demo.ip && demo.zone && (!row.zone || demo.zone === row.zone) && name && address && !result.rows.some(item => item.state === 'fail')
     const headline = passed ? branch ? 'DNS is ready to show.' : 'Ready to show.' : 'Not ready to show.'
-    const help = !demo?.server ? 'Choose a host with DNS when you build a demo.' :
+    const help = !demo ? 'Check the saved records in Undo and try again.' : !demo.server ? 'Choose a host with DNS when you build a demo.' :
         health !== 'passed' ? hostMessage(health) :
         proof === 'starting' ? hostMessage('starting') :
         proof === 'unreachable' ? 'This Mac got no answer. Check the VPN and the route to the host, then try again.' :
@@ -1540,7 +1565,7 @@ function results(row, result, branch) {
     }
     const note = element('span')
     note.role = 'status'
-    status.append(button('Check again', visit), ' ', button('Copy the results', async () => {
+    status.append(button('Check again', () => show(row.run, false, branch)), ' ', button('Copy the results', async () => {
         try {
             await navigator.clipboard.writeText(text.filter(Boolean).join('\n'))
             note.textContent = ' Copied.'
@@ -1549,6 +1574,11 @@ function results(row, result, branch) {
         }
     }), note)
     main.append(status, details)
+    if (passed) setTimeout(() => {
+        if (!status.isConnected) return
+        status.replaceChildren('This check has expired. ', button('Check again', () => show(row.run, false, branch)))
+        details.remove()
+    }, 120000)
 }
 
 async function show(run, ask = false, branch = false) {
@@ -1568,7 +1598,7 @@ async function show(run, ask = false, branch = false) {
     try {
         result = await lines('check', {run, meeting: true, ask: !!ask && !branch, ...(ask.name ? ask : {})})
     } catch {
-        main.append(element('p', 'Not ready to show. Could not finish the check. Check your connection and try again.', 'bad'), button('Check again', visit))
+        main.append(element('p', 'Not ready to show. Could not finish the check. Check your connection and try again.', 'bad'), button('Check again', () => show(row.run, false, branch)))
         return
     }
     const {demo} = result
@@ -1582,7 +1612,7 @@ async function show(run, ask = false, branch = false) {
             button('It was never made', () => review({job: 'demo', run, forget: item.mark}, {title: 'Check the entry', action: 'It was never made', path: 'clear',
                 done: () => go('demo/' + run, element('p', 'The entry is gone. You can undo the rest now.', 'ok'))}), 'quiet', item.text)))
     }
-    if (demo && built) script(demo, row, ask, branch && result.ready ?
+    if (demo && built && (!branch || result.span && demo.names.length === 3)) script(demo, row, ask, branch && result.ready ?
         {state: 'ok', text: demo.server + ' answered: printer.' + demo.zone + ' is at ' + demo.names[1][1]} :
         result.rows.find(item => item.step === 'prove'), result.span)
 }
@@ -1680,6 +1710,7 @@ async function compare(demo) {
     focusAfter = title
 }
 
+addEventListener('pageshow', event => { if (event.persisted && find('.checks')) work(visit) })
 addEventListener('popstate', () => {
     if (working) again = true
     else if (state) work(visit)

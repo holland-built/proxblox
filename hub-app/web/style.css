@@ -233,7 +233,7 @@ main > .old { margin-top: 12px }
 }
 
 .checks { max-width: 900px; margin: 16px 0 28px; border-top: 1px solid var(--line) }
-.check-row { display: grid; grid-template-columns: 1fr 2.4fr auto; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line) }
+.check-row { display: grid; grid-template-columns: calc(25% - 16px) minmax(0, 1fr) auto; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line) }
 .check-row > :last-child { justify-self: end }
 .state .quiet { color: var(--ink); margin-right: 8px }
 @media (max-width: 900px) {

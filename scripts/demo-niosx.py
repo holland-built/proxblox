@@ -145,17 +145,19 @@ def answers(c):
                 s.connect((c.ip, DNS_PORT))
             s.send(ident + b"\0\0\0\1\0\0\0\0\0\0" + question)   # flags all off: no recursion
             reply = s.recv(512)
-        if reply[:2] != ident or reply[3] & 15 or not reply[2] & 4:    # not ours, refused, or not its own zone
+        if (len(reply) < 12 or reply[:2] != ident or reply[3] & 15 or reply[2] & 0xfe != 0x84
+                or reply[4:8] != b"\0\1\0\1" or reply[12:12 + len(question)] != question):
             return "wrong answer"
         at = 12 + len(question)
-        for _ in range(int.from_bytes(reply[6:8], "big")):         # each answer: name, type, ..., address
-            while 0 < reply[at] < 192:
-                at += reply[at] + 1
-            at += 2 if reply[at] >= 192 else 1
-            size = int.from_bytes(reply[at + 8:at + 10], "big")
-            if reply[at:at + 2] == b"\0\1" and reply[at + 10:at + 10 + size] == want.packed:
-                return "answered"
-            at += 10 + size
+        # One authoritative A record for the name we asked about, compressed or in full.
+        if reply[at:at + 2] == b"\xc0\x0c":
+            at += 2
+        elif reply[at:at + len(question) - 4] == question[:-4]:
+            at += len(question) - 4
+        else:
+            return "wrong answer"
+        if reply[at:at + 4] == b"\0\1\0\1" and reply[at + 8:at + 14] == b"\0\4" + want.packed:
+            return "answered"
     except (OSError, IndexError):
         return "no answer yet. A new demo can take 2 minutes to reach the server. After that, check your VPN"
     return "wrong answer"
@@ -285,6 +287,8 @@ def matches(info, i, obj, found):
 
 
 def inspect_demo(c):
+    if c.attempt:
+        shared.FINAL["attempt"] = c.attempt
     if c.host_check:
         health, _ = site_check.host(c.host_check, c.required.split(","))
         shared.FINAL.update(health=health, server=c.host_check)
@@ -365,6 +369,7 @@ def parse():
     target.add_argument("--run", type=run_id)
     target.add_argument("--host-check")
     s.add_argument("--required", default="")
+    s.add_argument("--attempt", type=matching(r"[0-9a-f]{32}", "invalid check identifier"))
     s.add_argument("--meeting", action="store_true", help="verify host, running services and a live DNS answer")
     s.add_argument("--ask", action="store_true", help="also ask the server once")
     s.add_argument("--name", type=matching(r"[A-Za-z0-9_.-]{1,200}", "use a name in the demo's zone"), help="ask for this name, with --value")

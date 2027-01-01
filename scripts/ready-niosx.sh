@@ -136,14 +136,13 @@ check_portal() {
   local host id status found service
   if ! host=$(query detail_hosts "display_name==\"$name\"" | python3 -c '
 import json,sys
+sys.path.insert(0,sys.argv[2])
+from site_check import exact_host
 rows=json.load(sys.stdin)
 if rows:
-    if len(rows) != 1 or rows[0]["display_name"] != sys.argv[1]:
-        sys.exit(1)
-    h=rows[0]
-    if not h.get("id"): sys.exit(1)
+    h=exact_host(rows, sys.argv[1])
     print(h["id"], h.get("composite_status") or "?")
-' "$name" 2>/dev/null); then look "$name Portal host lookup failed"; return; fi
+' "$name" "$HERE/scripts" 2>/dev/null); then look "$name Portal host lookup failed"; return; fi
   if [ -z "$host" ]; then
     fix "$name not registered in the Portal" "Check DHCP and outbound HTTPS on the VM, then run ./niosx list."
     return

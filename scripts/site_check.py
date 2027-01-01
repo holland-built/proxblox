@@ -9,13 +9,18 @@ from portal import every, held, owner, Stop
 INFRA = "/api/infra/v1/"
 
 
+def exact_host(matches, name):
+    """The same identity check for ./niosx ready and the Hub."""
+    if len(matches) == 1 and matches[0]["display_name"] == name and matches[0].get("id"):
+        return matches[0]
+    raise Stop("Expected one named host.")
+
+
 def host(name, required):
     if not re.fullmatch(re.escape(owner()) + "-[A-Za-z0-9]+", name):
         return "unknown", {}
     matches = every("host", INFRA + "detail_hosts", _filter='display_name=="%s"' % name)
-    if len(matches) != 1 or matches[0].get("display_name") != name or not matches[0].get("id"):
-        return "unknown", {}
-    row = matches[0]
+    row = exact_host(matches, name)
     if row.get("composite_status") != "online":
         return "offline", row
     pool = row["pool"]["pool_id"].split("/")[-1]
@@ -92,6 +97,8 @@ def meeting(run, info, complete, answers):
         result["setup"] = True
         name, want = info["names"][1 if branch else 0]
         answer = answers(SimpleNamespace(ip=ip, zone=info["zone"], names=[(name, ipaddress.IPv4Address(want))]))
+        if not isinstance(answer, str):
+            return result
         result["proof"] = ("passed" if answer == "answered" else "wrong" if answer == "wrong answer"
                            else "starting" if young else "unreachable")
         result["ready"] = answer == "answered"
