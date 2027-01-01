@@ -46,3 +46,7 @@ class Meeting(unittest.TestCase):
             self.assertEqual(result["proof"], proof)
         self.assertFalse(self.check(complete=False)["ready"])
         self.assertFalse(self.check(status="partial")["ready"])
+
+
+if __name__ == "__main__":
+    unittest.main()
