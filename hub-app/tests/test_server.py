@@ -723,6 +723,23 @@ class PracticeHosts(unittest.TestCase):
 
     demo_build = dict(demo=dict(name="acme", region="Europe"), services=["dns", "dhcp"], request="ab" * 12)
 
+    def test_separate_office_undo(self):
+        self.request("host-office", self.office)
+        office, = self.http.hosts.office_records(self.wait("done", "failed"))
+        saved = self.root / "practice" / "runs" / (office["run"] + ".json")
+        fields = dict(DEMO, job="demo", server=office["server"])
+        for first in ("end", "office"):
+            demo = self.request("start", Practice.planned(self, fields))["run"]
+            other = saved.with_name(demo + ".json")
+            # Same label and host, even an explicit link from an older CLI build.
+            saved.write_text(json.dumps(dict(office, name=fields["name"], demo=demo)))
+            untouched = saved if first == "end" else other
+            before = untouched.read_bytes()
+            Practice.undo(self, dict(job=first, run=demo if first == "end" else office["run"]))
+            self.assertEqual(untouched.read_bytes(), before)
+            self.assertTrue(self.request("check", dict(run=untouched.stem, meeting=True))["ready"])
+        Practice.undo(self, dict(job="end", run=demo))
+
     def test_office_check(self):
         self.request("host-office", self.office)
         done = self.wait("done", "failed")
