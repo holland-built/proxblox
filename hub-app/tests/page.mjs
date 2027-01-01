@@ -38,7 +38,7 @@ http.serve_forever()`, app, data], {env: {...process.env, HUB_DEMO: '1', PROXBLO
 const url = 'http://127.0.0.1:' + String(await new Promise(resolve => server.stdout.once('data', resolve))).trim() + '/'
 
 const options = {}
-if (engine === 'webkit' && !existsSync(playwright.webkit.executablePath())) {
+if (!process.env.PW_TEST_CONNECT_WS_ENDPOINT && engine === 'webkit' && !existsSync(playwright.webkit.executablePath())) {
     const cache = process.env.HOME + '/Library/Caches/ms-playwright/'
     const installed = readdirSync(cache).filter(name => name.startsWith('webkit-')).sort().at(-1)
     options.executablePath = process.env.WEBKIT_PATH || cache + installed + '/pw_run.sh'

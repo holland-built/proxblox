@@ -220,7 +220,7 @@ export async function wholeCall(hand, {picture} = {}) {
     await check()
 }
 
-export async function wholePurpose({page, fill, go, check, press, heading, see, tick, calls}) {
+export async function wholePurpose({page, idle, fill, go, check, press, heading, see, tick, calls}) {
     const choice = name => page.getByRole('radio', {name, exact: true})
     const value = name => page.getByLabel(name, {exact: true}).inputValue()
     await page.locator('tbody tr', {hasText: 'sample-254'}).waitFor()
@@ -338,6 +338,8 @@ export async function wholeHost(hand, {picture} = {}) {
     await see(/^Network Discovery needs a host of its own/)
     await press('Build host')
     await see(/^Network Discovery needs a host of its own/)
+    await idle()
+    await use(page.locator('summary', {hasText: 'More services'}))
     await tick('Network Discovery')
     assert.equal(await page.locator('#wrong').count(), 0)
     await fill('Name', 'other-1')
@@ -356,6 +358,7 @@ export async function wholeHost(hand, {picture} = {}) {
     await see('Use 4 to 256 GB of memory.')
     await fill('Memory in GB', '8')
     await see('3 processors, 8 GB memory, 64 GB disk')
+    await use(page.locator('summary', {hasText: 'More services'}))
     await tick('Data Connector')
     await press('Build host')
     await heading('sample-255 is being built', slow)
@@ -653,7 +656,9 @@ export async function wholeOffice({page, see, check, go, fill, heading, press, i
     const used = page.locator('tbody tr', {hasText: 'sample-255'}).locator('.uses')
     await used.waitFor({timeout: 60000})
     assert(looks > 1)
-    assert.equal(await used.innerText(), 'Dallas office')
+    assert.equal(await used.textContent(), 'Dallas office')
+    await used.getByRole('link', {name: 'Dallas office', exact: true}).waitFor()
+    assert.equal(await used.locator('a').count(), 1)
     // It gets ready just after Demos read its list: the list is read again.
     looks = 0
     let lists = 0
