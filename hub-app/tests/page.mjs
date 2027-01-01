@@ -422,6 +422,7 @@ async function hostFaults({page, idle, fill, see, check, press, go, heading, ope
 }
 
 async function lesson({page, go, fill, agree, see, press, heading, check, idle}) {
+    await page.getByRole('link', {name: 'Move DHCP here: sample-254'}).waitFor()
     const path = data + '/practice/machines.json'
     const state = JSON.parse(readFileSync(path))
     for (const n of [255, 256]) state.machines.push({...state.machines[2], id: n, name: 'sample-' + n,
