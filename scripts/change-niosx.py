@@ -638,6 +638,8 @@ def runs(c):
                          what=what, at=int(created), call=run.get("demo", ""), state=run["status"],
                          text=site_end.describe(run), space=run.get("space", ""), zone=run.get("zone", ""),
                          block=run.get("block", ""), server=run.get("server", ""))
+            if run.get("lesson"):
+                entry["lesson"] = True
             entries.append((created, entry))
         except (Stop, KeyError, ValueError, TypeError, AttributeError, OverflowError):
             FINAL["text"] = "Some run records could not be read. The list may be incomplete."
@@ -712,6 +714,18 @@ def parse():
         module.arguments(apply)
         apply.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the check plan printed"))
         apply.add_argument("--ticket", type=ticket)
+    for cmd in ("read", "plan", "apply"):
+        lesson = additions["network"].add_parser("lesson-" + cmd)
+        lesson.set_defaults(cmd=cmd, lesson=True)
+        lesson.add_argument("--demo", type=run_id, required=True)
+        lesson.add_argument("--attempt")
+        if cmd != "read":
+            lesson.add_argument("--direction", choices=("prepare", "forward", "back"), required=True)
+            lesson.add_argument("--first")
+            lesson.add_argument("--second")
+        if cmd == "apply":
+            lesson.add_argument("--ticket", type=ticket)
+            lesson.add_argument("--check", required=True, type=matching(r"[0-9a-f]{16}", "use the plan check"))
     additions["office"].choices["plan"].add_argument("--before-host", action="store_true", help=argparse.SUPPRESS)
     additions["move"].add_parser("names", help="the DHCP servers and HA pairs you can name in --from and --to")
     diff = jobs.add_parser("compare", help="compare a site with its template without changing it")
@@ -750,6 +764,10 @@ def command(c):
     DEMO = getattr(c, "demo", None) or ""
     if DEMO and shared.load(DEMO).get("job"):
         raise Stop("--demo takes the run id of a demo.")
+    if getattr(c, "lesson", False):
+        if c.cmd == "apply":
+            needs_ticket(c)
+        return site_network.lesson(API, c)
     if (c.job in ("bulk", "zone") and c.cmd in ("plan", "apply", "copy", "clear")
             and ENV("STUB_PORTAL") != "1" and ENV("HUB_DEMO") != "1"):
         shared.session = shared.Session(shared.CSP)
@@ -774,6 +792,6 @@ def command(c):
             "clear": clear, "status": status}[c.cmd](c)
 
 
-shared.finish(parse, {cmd: command for cmd in ("plan", "copy", "apply", "clear", "status", "runs", "names", "compare", "retire-plan", "retire", "end")},
+shared.finish(parse, {cmd: command for cmd in ("read", "plan", "copy", "apply", "clear", "status", "runs", "names", "compare", "retire-plan", "retire", "end")},
               ("copy", "apply", "clear", "retire", "end"),
               "Another build, copy or clear is running. Try again when it finishes.")
