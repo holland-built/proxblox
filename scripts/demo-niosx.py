@@ -8,6 +8,7 @@ Clear deletes by recorded id, newest first. It never builds or removes a VM.
 import ipaddress, json, os, re, secrets, socket, time
 
 import portal as shared
+import site_check
 from site_network import demo_template
 from portal import DDI, ENV, HERE, JSON_OUT, Parser, Stop, account, matching, owner, portal, rows, save, say, words
 
@@ -284,7 +285,16 @@ def matches(info, i, obj, found):
 
 
 def inspect_demo(c):
+    if c.host_check:
+        health, _ = site_check.host(c.host_check, c.required.split(","))
+        shared.FINAL.update(health=health, server=c.host_check)
+        return True, ""
     run = shared.load(c.run)
+    if c.meeting and run["run"] != c.run:
+        raise Stop("Check the run in Undo.")
+    if c.meeting and run.get("job") == "office" and run["account"] == account():
+        shared.FINAL.update(site_check.meeting(run, None, False, answers))
+        return True, c.run
     if run.get("job") or run["account"] != account():
         raise Stop("Pick a demo built in this account.")
     info = details(run)
@@ -315,6 +325,9 @@ def inspect_demo(c):
         say("prove", "ok" if result == "answered" else "fail", "%s answered: %s.%s is at %s" % (
             info["server"], name, c.zone, ip) if result == "answered" else "%s: %s" % (info["server"], result))
     shared.FINAL.update(demo=info, ready=ready, unconfirmed=missing)
+    if c.meeting:
+        complete = ready and all(obj.get("mark") == "%s-%d" % (c.run, i) for i, obj in enumerate(run["made"]))
+        shared.FINAL.update(site_check.meeting(run, info, complete, answers))
     return True, c.run
 
 
@@ -348,7 +361,11 @@ def parse():
                        help="a NIOS-X server you already built, to serve the names and answer the query")
     sub.add_parser("servers", help="list your NIOS-X servers")
     s = sub.add_parser("check", help="read a demo back from the Portal")
-    s.add_argument("--run", required=True, type=run_id)
+    target = s.add_mutually_exclusive_group(required=True)
+    target.add_argument("--run", type=run_id)
+    target.add_argument("--host-check")
+    s.add_argument("--required", default="")
+    s.add_argument("--meeting", action="store_true", help="verify host, running services and a live DNS answer")
     s.add_argument("--ask", action="store_true", help="also ask the server once")
     s.add_argument("--name", type=matching(r"[A-Za-z0-9_.-]{1,200}", "use a name in the demo's zone"), help="ask for this name, with --value")
     s.add_argument("--value", type=ipaddress.IPv4Address, help="the address it should have")

@@ -29,7 +29,7 @@ HELP = "Add your Infoblox Portal API key: save just the key in a plain text file
 UNEXPECTED = "Proxblox stopped unexpectedly. Look at Undo before you try again."
 SECRET = re.compile(r"\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
 FIELDS = dict.fromkeys("step state text id run name region server ip job when what call space zone block".split(), str)
-FIELDS.update(kind=str, pair=str, target=bool, done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
+FIELDS.update(health=str, proof=str, setup=bool, span=str, kind=str, pair=str, target=bool, done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
 MAX_CSV = 512 * 1024
 HOST_JOBS = {"host-settings": "save_settings", "host-build": "build", "host-start": "turn_on", "host-remove": "remove",
              "host-old": "old", "host-keep": "keep", "host-clear": "clear_old",
@@ -237,9 +237,15 @@ def command(action, body, files):
     elif action == "names":
         args = ["move", "names"]
     elif action == "check":
+        if "host" in body:
+            host = field(body, "host", r"[A-Za-z0-9-]{1,63}")
+            required = field(body, "required", r"[a-z0-9_,]{1,256}", True)
+            return ["demo", "check", "--host-check=" + host, "--required=" + required, "--json"], False, False
         if type(body.get("ask", False)) is not bool:
             raise ValueError("Choose whether to ask the server.")
         args = ["demo", "check", "--run=" + field(body, "run", RUN)]
+        if body.get("meeting") is True:
+            args.append("--meeting")
         if body.get("ask"):
             args.append("--ask")
             name = field(body, "name", r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*", True)

@@ -114,6 +114,11 @@ def parent_network(body):
 
 
 def request(method, path, body, query):
+    if method == "GET" and path == "/api/infra/v1/detail_services":
+        pool = query["_filter"].split('"')[1]
+        rows = [dict(id=h["id"] + s, service_type=s, hosts=[dict(id=h["id"])], composite_state="started")
+                for h in practice_host.hosts() if h["pool"]["pool_id"] == pool for s in h["services"]]
+        return 200, dict(results=rows[int(query.get("_offset", 0)):])
     if path == "/v2/current_user":
         return 200, {"result": {"account_id": "Practice"}}
     if path.startswith(LISTS):
