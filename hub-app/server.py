@@ -272,7 +272,7 @@ class Hub(ThreadingHTTPServer):
         self.config = root / "config.env"
         self.key = root / "portal-key" if self.practice else key
         self.busy, self.held, self.process = threading.Lock(), None, None
-        self.env = dict(os.environ, NIOSX_CONFIG=str(self.config), NIOSX_KEY_FILE=str(self.key),
+        self.env = dict(os.environ, NIOSX_HUB="1", NIOSX_CONFIG=str(self.config), NIOSX_KEY_FILE=str(self.key),
                         NIOSX_RUNS_DIR=str(root / "runs"), NIOSX_CHANGES_DIR=str(self.changes),
                         NIOSX_HOSTS_JSON=str(root / "hosts.json"))
         if self.practice:

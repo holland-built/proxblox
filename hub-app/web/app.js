@@ -284,7 +284,8 @@ const officesMade = () => {
     const late = info.jobs.filter(job => job.office && job.state === 'done' && !known.includes(job.id)).map(job => ({what: job.office.name, server: job.name, zone: job.office.zone}))
     return [...late.filter(job => !rows.some(row => row.server === job.server && row.zone.toLowerCase() === job.zone.toLowerCase())), ...rows]
 }
-const during = run => made.filter(row => row.job !== 'office' && row.call === run).reverse()
+const linked = run => made.filter(row => row.job !== 'office' && row.call === run)
+const during = run => linked(run).reverse()
 
 function choose(run) {
     call = sessionStorage.call = run
@@ -959,6 +960,7 @@ async function all(openCurrent = false) {
         if (state.key === 'ok') return show(call || rows[0].run)
     }
     screen('All my demos', group('right', link('New branch office', 'new-office', 'link'), link('New demo', 'new', 'link primary')))
+    if (!info.setup.ready && offices.length) main.append(...noProxmox(info.setup))
     if (!rows.length && !offices.length && !coming.length && !unreadable) main.append(element('p', 'You have no demos.'))
     const status = row => row.state === 'built' ? 'Built' : row.state === 'clearing' ? 'Undo stopped part way' : 'Build stopped part way'
     if (offices.length || coming.length) {
@@ -1460,7 +1462,7 @@ function undo() {
     if (!made.length) return main.append(...(unreadable ? [] : [element('p', 'Nothing to undo.')]), elsewhere)
     const list = rows => table(['What', 'When', ''], rows.map(row => [told(row)[1] || row.what, when(row), group('actions', ...oldZoneLink(row), undoOne(row))]))
     for (const demo of demosMade()) {
-        const rows = during(demo.run).reverse()
+        const rows = linked(demo.run)
         main.append(group('top', element('h2', demo.what), undoDemo(demo)),
             element('p', count(demo.made, 'thing') + ' built ' + when(demo).replace('Today', 'today') + (rows.length ? ', and these changes since. The button undoes it all.' : '.'), 'soft'))
         if (rows.length) main.append(list(rows))
