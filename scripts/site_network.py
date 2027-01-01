@@ -259,8 +259,8 @@ def lesson(api, c):
     if len(jobs) > 1:
         raise Stop("More than one practice network. Check Undo.")
     run = jobs[0] if jobs else None
+    shared.FINAL["attempt"] = c.attempt or ""
     if c.cmd == "read":
-        shared.FINAL["attempt"] = c.attempt or ""
         if not run:
             pattern = re.escape(shared.owner()) + "-[A-Za-z0-9]+"
             for row in every("hosts", site_check.INFRA + "detail_hosts", _fields="id,display_name"):
@@ -311,18 +311,18 @@ def lesson(api, c):
         raise Stop("The network and range disagree. Check the Portal or undo this demo.")
     target = live[0] if live[0] != live[1] else ids[1 - ids.index(live[0])]
     direction = "forward" if target == ids[1] else "back"
-    before, after = [names[ids.index(oid)] for oid in live]
+    network_host, range_host = [names[ids.index(oid)] for oid in live]
     if c.cmd == "read":
-        say("network", "ok", str(net) + " on " + before)
-        say("range", "ok", "%s–%s on %s" % (net[10], net[20], after))
+        say("network", "ok", str(net) + " on " + network_host)
+        say("range", "ok", "%s–%s on %s" % (net[10], net[20], range_host))
         say("direction", "ok", names[ids.index(target)], direction)
         return True, run["run"]
     if c.direction != direction:
         raise Stop("The practice network changed. Check again.")
     state = api.digest(c.demo, run["run"], run["made"], meta, live, target)
     if c.cmd == "plan":
-        say("count", "skip", "Moves %d networks and 1 DHCP range from %s to %s." % (
-            int(live[0] != target), after, names[ids.index(target)]))
+        say("count", "skip", "Moves %d network%s and 1 DHCP range from %s to %s." % (
+            int(live[0] != target), "s" if live[0] == target else "", range_host, names[ids.index(target)]))
         say("leases", "skip", "Only the setting changes. No device is tested. Undo keeps both hosts.")
         for obj, current in zip(run["made"], live):
             if current != target:
@@ -345,6 +345,6 @@ def lesson(api, c):
         raise Stop("Move not confirmed. Check again.")
     meta.pop("pending")
     shared.save(run)
-    say("before", "ok", "Network on %s, range on %s" % (before, after))
+    say("before", "ok", "Network on %s, range on %s" % (network_host, range_host))
     say("after", "ok", "Network and range on %s with DHCP running" % names[ids.index(target)])
     return True, run["run"]

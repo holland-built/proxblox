@@ -153,7 +153,7 @@ async function json(path, body) {
 // Lines may arrive in pieces. Never offer a second click after an incomplete plan.
 async function lines(path, body = {}) {
     // A repeated check of the same run must not accept a previous response.
-    if (path === 'check') body.attempt = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+    if (path === 'check' || path === 'lesson' || body.job === 'lesson' && path === 'plan') body.attempt = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
     const response = await request(path, body)
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
     const rows = []
@@ -174,7 +174,7 @@ async function lines(path, body = {}) {
             }
             if (done) break
         }
-        if (!last || path === 'check' && (last.done !== true || last.attempt !== body.attempt)) throw Error()
+        if (!last || (path === 'check' || body.attempt && last.ok) && (last.done !== true || last.attempt !== body.attempt)) throw Error()
     } catch {
         throw Error('The connection stopped. Look at Undo before you try again: part of it may be done.')
     }
@@ -1326,7 +1326,7 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
     }
     if (again) return // Back was pressed while the plan was made.
     const {rows, confirm} = plan
-    const moving = fields.job === 'move'
+    const moving = fields.job === 'move' || fields.job === 'lesson' && fields.direction !== 'prepare'
     if (!confirm) throw Error(moving && rows.map(row => row.text).join(' ') || 'Nothing was changed. Please check the plan again.')
     history.pushState(null, '', location.hash)
     screen(title)
@@ -1335,7 +1335,7 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
     const removed = wanted.filter(row => row.text.startsWith('Would remove ')).length
     const zones = wanted.length - things.length
     const moves = moving && !clearing && rows.find(row => row.step === 'count').text.match(/^Moves ((\d+) (networks?) and (\d+ DHCP ranges?)) (from .*?)\.?$/)
-    if (moves) action = 'Move ' + (+moves[2] ? moves[2] + ' ' + moves[3] : moves[4])
+    if (moves && fields.job !== 'lesson') action = 'Move ' + (+moves[2] ? moves[2] + ' ' + moves[3] : moves[4])
     const total = moves ? moves[1] + ' will move ' + moves[5] + '.' : zones ? 'A new zone will be made with ' + count(things.length, 'record') + '.' :
         fields.job === 'retag' && !clearing ? count(things.length, 'address block') + ' in ' + fields.space + ' will be changed.' :
         !clearing ? count(things.length, 'thing') + ' will be ' + verb + '.' :
@@ -1374,6 +1374,10 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
                 throw error
             }
             await load().catch(() => {})
+            if (fields.job === 'lesson') {
+                await show(fields.call)
+                throw error
+            }
             if (moving && error.rows?.length) return halfMoved(error.rows, clearing, back)
             screen('This stopped part way')
             main.append(element('p', 'What was done so far is on the Undo page.'), group('actions', link('See Undo', 'undo', 'link')))
@@ -1394,7 +1398,7 @@ async function review(fields, {title, action, verb = 'added', path = 'plan', pas
     }
     const cancel = button('Cancel', () => history.back())
     main.append(group('actions', act, cancel))
-    if (clearing && ['office', 'end'].includes(fields.job)) cancel.id = 'cancel-undo'
+    if (fields.job === 'lesson' || clearing && ['office', 'end'].includes(fields.job)) cancel.id = 'cancel-undo'
 }
 
 // A move or its undo that did only part of the work: what is where now, and why.
@@ -1586,7 +1590,71 @@ function results(row, result, branch) {
     }, 120000)
 }
 
-async function show(run, ask = false, branch = false) {
+async function reviewLesson(run, direction, hosts = {}) {
+    const prepare = direction === 'prepare'
+    await review({job: 'lesson', call: run, direction, ...hosts}, {
+        title: prepare ? 'Check the practice network' : 'Check before you move',
+        action: prepare ? 'Prepare network' : direction === 'back' ? 'Move back' : 'Move DHCP',
+        done: async (_, rows, job) => {
+            kept.delete('lesson/' + run)
+            await load()
+            await show(run, false, false, {rows, job, direction})
+        }
+    })
+}
+
+async function prepareLesson(run) {
+    const {rows} = await lines('lesson', {call: run})
+    const options = rows.filter(r => r.step === 'host').map(r => r.text)
+    if (new Set(options).size < 2) throw Error('This needs two hosts. Build another host with DHCP in Hosts, then try again.')
+    history.pushState(null, '', location.hash)
+    screen('Move DHCP')
+    const form = makeForm('lesson/' + run, [
+        {name: 'first', label: 'Start on', options}, {name: 'second', label: 'Move to', options, value: options[1]}
+    ], 'See the plan', hosts => reviewLesson(run, 'prepare', hosts))
+    const cancel = button('Cancel', () => history.back())
+    cancel.id = 'cancel-undo'
+    main.append(element('p', 'Choose two spare hosts running DHCP. This adds a practice network and range inside this demo. No device is tested.', 'note'), form, cancel)
+}
+
+async function lessonStep(step, item, proof) {
+    const see = step('Move DHCP', '', 'Watch which host is assigned to the network and range. We haven’t tested a device.', undoOne(item))
+    const actions = see.parentNode.lastElementChild
+    try {
+        const {rows, run} = await lines('lesson', {call: item.call})
+        const [network, range, next] = rows
+        if (run !== item.run || rows.length !== 3 || network.step !== 'network' || range.step !== 'range' ||
+            next.step !== 'direction' || !['forward', 'back'].includes(next.id) || rows.some(r => r.state !== 'ok' || !r.text)) throw Error('Check DHCP again.')
+        const details = group('call-results')
+        function line(label, value) {
+            details.append(group('check-row', element('b', label), element('span', value), element('span', 'Checked', 'ok')))
+        }
+        const [before, after] = proof?.rows || []
+        if (proof?.job === run && proof.direction !== 'prepare' && proof.direction !== next.id &&
+            proof.rows.length === 2 && before.step === 'before' && after.step === 'after' &&
+            before.state === 'ok' && after.state === 'ok' && before.text && after.text) {
+            line('Before', before.text)
+            line('After', after.text)
+        }
+        line('DHCP network', network.text)
+        line('DHCP range', range.text)
+        details.append(element('p', 'DHCP is running. No device was tested.', 'soft'))
+        find('.call-results').after(details)
+        see.textContent = network.text + '. ' + range.text + '.'
+        const move = button(next.id === 'back' ? 'Move back' : 'Move DHCP', () => reviewLesson(item.call, next.id), '', 'to ' + next.text)
+        actions.prepend(move)
+        setTimeout(() => {
+            if (!see.isConnected) return
+            details.remove()
+            move.remove()
+            see.textContent = 'This check has expired. Check again before moving DHCP.'
+        }, 120000)
+    } catch (error) {
+        see.textContent = 'DHCP not confirmed. ' + error.message
+    }
+}
+
+async function show(run, ask = false, branch = false, proof) {
     const row = made.find(item => item.run === run && item.job === (branch ? 'office' : 'demo'))
     if (!row) return branch || made.some(item => ['office', 'demo'].includes(item.job)) ? all() : newDemo()
     if (branch) {
@@ -1623,11 +1691,11 @@ async function show(run, ask = false, branch = false) {
             const [name, ip] = demo.names[branch ? 1 : 0]
             answer = {state: 'ok', text: demo.server + ' answered: ' + name + '.' + demo.zone + ' is at ' + ip}
         }
-        script(demo, row, ask, answer, result.span)
+        await script(demo, row, ask, answer, result.span, proof)
     }
 }
 
-function script(demo, row, ask, answer, span) {
+async function script(demo, row, ask, answer, span, proof) {
     const toggle = element('button', '', 'quiet')
     const list = element('ol', '', 'walk')
     const columns = group('cols soft', ...['', 'Show', 'Look for', 'You could say', ''].map(text => element('span', text)))
@@ -1677,6 +1745,10 @@ function script(demo, row, ask, answer, span) {
     const added = during(row.run)
     if (added.length) list.append(element('li', element('span', 'Added since', 'soft'), 'since'))
     for (const item of added) {
+        if (item.lesson) {
+            await lessonStep(step, item, proof)
+            continue
+        }
         const [title, look, say] = told(item)
         const inside = look.includes(demo.zone) && item.job === 'one' ? 'zone' : look.includes(' in ' + demo.space) ? 'block' : ''
         // An address record in the demo's zone can be asked for, as the first name can.
@@ -1687,7 +1759,8 @@ function script(demo, row, ask, answer, span) {
         if (host && ask.name === host) reply(see)
     }
     main.append(group('ask', element('h2', 'If they ask'), ...[['Add a name', 'name'], ['Add a network', 'subnet'], ['Save a block list', 'list'], ['Add many names', 'many'], ['Copy a zone', 'copy']]
-            .map(([label, id]) => link(label, changePath(id, row.run), 'link'))),
+            .map(([label, id]) => link(label, changePath(id, row.run), 'link')),
+        ...(!added.some(item => item.lesson) ? [button('Move DHCP', () => prepareLesson(row.run), 'link')] : [])),
         group('notes', toggle, ...(state.practice ? [element('span', 'Practice has no Portal. With a real key, each step gets a link to it.', 'soft')] : [])),
         columns, list,
         group('compare', button('Compare with the template', () => compare(demo), ''), element('span', 'See what changed since it was built. This changes nothing.', 'soft')))

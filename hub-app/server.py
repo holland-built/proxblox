@@ -29,7 +29,7 @@ HELP = "Add your Infoblox Portal API key: save just the key in a plain text file
 UNEXPECTED = "Proxblox stopped unexpectedly. Look at Undo before you try again."
 SECRET = re.compile(r"[A-Za-z0-9._~+/-]+\.ibjt\b|\b(?:token|authorization|bearer|api[ _-]?key)\b[^,;]*", re.I)
 FIELDS = dict.fromkeys("step state text id run name region server ip job when what call space zone block".split(), str)
-FIELDS.update(attempt=str, health=str, proof=str, setup=bool, span=str, kind=str, pair=str, target=bool, done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
+FIELDS.update(lesson=bool, attempt=str, health=str, proof=str, setup=bool, span=str, kind=str, pair=str, target=bool, done=bool, ok=bool, ready=bool, dns=bool, demo=dict, unconfirmed=list, made=int, at=int)
 MAX_CSV = 512 * 1024
 HOST_JOBS = {"host-settings": "save_settings", "host-build": "build", "host-start": "turn_on", "host-remove": "remove",
              "host-old": "old", "host-keep": "keep", "host-clear": "clear_old",
@@ -119,6 +119,17 @@ def networks(text):
 
 def command(action, body, files):
     """Return the CLI arguments and whether this previews or executes a change."""
+    if action == "lesson" or body.get("job") == "lesson" and action in ("plan", "start"):
+        cmd = {"lesson": "read", "plan": "plan", "start": "apply"}[action]
+        args = ["network", "lesson-" + cmd, "--demo=" + field(body, "call", RUN),
+                "--attempt=" + field(body, "attempt", r"[0-9a-f]{32}"), "--json"]
+        if cmd != "read":
+            direction = field(body, "direction", "prepare|forward|back")
+            args.append("--direction=" + direction)
+            if direction == "prepare":
+                for key in ("first", "second"):
+                    args.append("--" + key + "=" + field(body, key, r"[A-Za-z0-9-]{1,63}"))
+        return args, action == "plan", action == "start"
     if action == "compare":
         args = ["compare", "--space=" + field(body, "space", SPACE)]
         template = field(body, "template", REGION, True)
@@ -424,7 +435,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(415, "Send JSON.")
         action = self.path.removeprefix("/api/")
         if not self.path.startswith("/api/") or action not in (
-                "owner", "files", "plan", "start", "runs", "history", "clear", "check", "servers", "names", "compare", *HOST_JOBS):
+                "owner", "files", "plan", "start", "runs", "history", "clear", "check", "servers", "names", "compare", "lesson", *HOST_JOBS):
             return self.error(404, "Not found.")
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -538,7 +549,7 @@ class Handler(BaseHTTPRequestHandler):
                         dropped = True
                     elif item.get("done") is True:
                         last = item
-                        if args[1] in ("plan", "retire-plan") and args[0] != "demo" or args[0] == "end" and preview:
+                        if args[1] in ("plan", "retire-plan", "lesson-plan") and args[0] != "demo" or args[0] == "end" and preview:
                             data = json.loads(line)
                             if item.get("ok") and args[0] == "move" and "check" not in data:
                                 preview = None          # nothing to move, so nothing to agree to

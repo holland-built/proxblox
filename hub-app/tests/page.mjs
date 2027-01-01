@@ -2,7 +2,7 @@
 // The page on its own practice server: one whole call, what goes wrong, or several demos. Without arguments, all of them, 4 at a time.
 import assert from 'node:assert/strict'
 import {execFile, spawn} from 'node:child_process'
-import {existsSync, mkdtempSync, readdirSync, rmSync} from 'node:fs'
+import {existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {begin, hands, playwright, wholeCall, wholePurpose, wholeHost, wholeOffice, wholeOld, wholeMove} from './call.mjs'
@@ -56,6 +56,7 @@ try {
     else if (how === 'office') await wholeOffice(hand)
     else if (how === 'old') await wholeOld(hand)
     else if (how.startsWith('host')) await wholeHost(hand)
+    else if (how.startsWith('lesson')) await lesson(hand)
     else if (how.startsWith('move')) await wholeMove(hand, data + '/practice/')
     else if (how === 'faults' || how === 'mixed') {
         await open('#/demos')()
@@ -418,4 +419,50 @@ async function hostFaults({page, idle, fill, see, check, press, go, heading, ope
         await see('9 min so far')
         await check()
     })
+}
+
+async function lesson({page, go, fill, agree, see, press, heading, check, idle}) {
+    const path = data + '/practice/machines.json'
+    const state = JSON.parse(readFileSync(path))
+    for (const n of [255, 256]) state.machines.push({...state.machines[2], id: n, name: 'sample-' + n,
+        portal: 'sample-' + n, ip: '192.0.2.' + (n - 220)})
+    writeFileSync(path, JSON.stringify(state))
+    await go('Demos')
+    await heading('Prepare a customer demo')
+    await fill('Customer or call name', 'Relay')
+    await agree('Build demo')
+    await heading('The site')
+    await press('Move DHCP')
+    await page.getByLabel('Start on').selectOption('sample-255')
+    await page.getByLabel('Move to').selectOption('sample-256')
+    await press('See the plan')
+    await heading('Check the practice network')
+    await page.keyboard.press('Escape')
+    await heading('The site')
+    await press('Move DHCP')
+    assert.equal(await page.getByLabel('Start on').inputValue(), 'sample-255')
+    assert.equal(await page.getByLabel('Move to').inputValue(), 'sample-256')
+    await agree('Prepare network')
+    await see('DHCP is running. No device was tested.')
+    await press('Move DHCP: to sample-256')
+    await heading('Check before you move')
+    await page.locator('header b').click()
+    await heading('The site')
+    await press('Move DHCP: to sample-256')
+    await press('Move DHCP')
+    await see('Network on sample-255, range on sample-255')
+    await see('Network and range on sample-256 with DHCP running')
+    await check()
+    await page.reload()
+    await heading('The site')
+    await idle()
+    assert.equal(await page.getByText('Before', {exact: true}).count(), 0)
+    await press('Move back: to sample-255')
+    await press('Move back')
+    await see('Network and range on sample-255 with DHCP running')
+    await press('Undo this demo')
+    await see('10 things will be removed.')
+    await press('Undo this demo')
+    await heading('Nothing of yours is left for relay')
+    await check()
 }
