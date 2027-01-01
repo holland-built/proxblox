@@ -946,7 +946,7 @@ function sameProxmox(values, fingerprint) {
         }, 'primary'), button('Cancel', () => history.back())))
 }
 
-const demos = () => all(true)
+function demos() { return all(true) }
 
 async function all(openCurrent = false) {
     clearTimeout(timer)
