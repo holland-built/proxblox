@@ -483,10 +483,13 @@ def _(ws):
     sys.path.insert(0, os.path.join(REPO, "scripts"))
     import portal as transport
     assert hasattr(transport, "Session"), "no reusable connection"
+    with patch("time.time", return_value=10):
+        same(transport.retry_delay("Thu, 01 Jan 1970 00:00:15 GMT", 0), 5, "HTTP date")
+
     def reply(code, delay=None):
         r = Mock(status=code)
         r.getheader.return_value = delay
-        r.read.return_value = b'{}'
+        r.read.return_value = b'{}' if code < 400 else b'FAKE-API-KEY'
         return r
 
     secret = "FAKE-API-KEY"
@@ -505,6 +508,26 @@ def _(ws):
         same([c[0] for c in conn.method_calls if c[0] in ("request", "getresponse")],
              ["request", "getresponse"] * 6, "no overlapping replies")
         process.assert_not_called()
+
+
+@test("an import into a large zone still checks names beyond the bounded survey")
+def _(ws):
+    setup(ws, HEAD + "".join("record,example.com,h%d,A,192.0.2.10\n" % i for i in range(10)))
+    portal(ws, add={"dns/record/%05d" % i: dict(THERE["dns/record/501"], name_in_zone="other%d" % i)
+                    for i in range(5001)})
+    portal(ws, add={"dns/record/z": dict(THERE["dns/record/501"], name_in_zone="h9")})
+    rc, steps, check = plan(ws)
+    assert rc == 1 and not check and any("already there" in t for t in texts(steps)), steps
+
+
+@test("progress counts only saved additions and stays in order")
+def _(ws):
+    setup(ws, HEAD + "".join("record,example.com,h%d,A,192.0.2.20\n" % i for i in range(26)))
+    rc, out = apply(ws)
+    steps, _ = json_lines(out, True)
+    same([t for t in texts(steps) if t.startswith("Added:")], ["Added: 25 of 26", "Added: 26 of 26"], "progress")
+    same([portal(ws)[oid]["name_in_zone"] for oid in made(ws)], ["h%d" % i for i in range(26)], "order")
+    no_key(ws, out)
 
 
 sys.exit(report())
