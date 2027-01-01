@@ -250,8 +250,12 @@ def assignments(run, space, net, ids):
     return [subnet["dhcp_host"], span["dhcp_host"]]
 
 
+def own_host():
+    return re.escape(shared.owner()) + "-[A-Za-z0-9]+"
+
+
 def lesson_hosts(records):
-    pattern = re.escape(shared.owner()) + "-[A-Za-z0-9]+"
+    pattern = own_host()
     offices = {r.get("server") for r in records if r.get("job") == "office"}
     services = {r.get("name"): r for r in every("DHCP hosts", DDI + "dhcp/host", _fields="id,name,ip_space")}
     options = []
@@ -316,6 +320,9 @@ def lesson(api, c):
     if not run and c.direction != "prepare":
         raise Stop("Prepare the practice network first.")
     names = run["lesson"]["names"] if run else [c.first, c.second]
+    # The account is shared. The list offers only this engineer's hosts, so refuse any other name here too.
+    if not run and not all(re.fullmatch(own_host(), name or "") for name in names):
+        raise Stop("Choose two of your own hosts.")
     ids = endpoints(names, sid, records)
     if not run:
         return prepare_lesson(api, c, demo, net, names, ids)

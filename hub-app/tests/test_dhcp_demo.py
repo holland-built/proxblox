@@ -106,6 +106,16 @@ practice.request = request
         self.assertEqual(len((self.data / "writes").read_text().splitlines()), 1)
         self.undo()
 
+    def test_another_engineers_host_is_refused(self):
+        subprocess.run(["python3", "-c", """import practice_host as p
+s = p.load()
+s['machines'].append(p.machine(257, 'abc-257', ['dhcp']))
+p.save(s)"""], env=self.env, check=True)
+        before = self.store.read_text()
+        self.change("prepare", "qzx-255", "abc-257", error="your own hosts")
+        self.change("prepare", "abc-257", "qzx-255", error="your own hosts")
+        self.assertEqual(self.store.read_text(), before)
+
     def test_office_and_other_demo(self):
         office = dict(job="office", run="office-example", server="qzx-256", account="Practice", status="built", made=[])
         path = self.data / "runs" / "office-example.json"

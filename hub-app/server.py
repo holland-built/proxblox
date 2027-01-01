@@ -10,7 +10,7 @@ ROOT = APP.parent
 sys.path[:0] = [str(APP), str(ROOT / "scripts")]
 import hosts, portal, site_retag
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
          "/style.css": ("web/style.css", "text/css"), "/icon.svg": ("icon.svg", "image/svg+xml"),
          "/inter.woff2": ("web/inter.woff2", "font/woff2")}
