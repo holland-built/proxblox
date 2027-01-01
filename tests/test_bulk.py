@@ -431,4 +431,80 @@ def _(ws):
     assert "incomplete" in last["text"]
 
 
+@test("large imports read a zone once per survey, including later pages and edits after plan")
+def _(ws):
+    setup(ws, HEAD + "".join("record,example.com,h%d,A,192.0.2.20\n" % i for i in range(30)))
+    check = plan(ws, STUB_PAGE_CAP="1")[2]
+    assert check and sent(ws, "GET").count("dns/record") == 2, "expected one record page and its end"
+    portal(ws, add={"dns/record/800": dict(THERE["dns/record/501"], name_in_zone="h29")})
+    rc, out = bulk(ws, "apply", "--file", "new.csv", "--check", check, STUB_PAGE_CAP="1")
+    assert rc == 1 and "Something changed" in out and not sent(ws, "POST"), out
+
+
+@test("a lost reply mid-import leaves one unknown id, no replay and an exact Undo")
+def _(ws):
+    setup(ws)
+    rc, out = apply(ws, STUB_PORTAL_FAIL="lost POST /api/ddi/v1/ipam/address_block")
+    same((rc, len(sent(ws, "POST")), len(made(ws)), made(ws)[-1]), (1, 4, 4, ""), "stopped")
+    assert all(portal(ws, "on_record")) and "no clear answer" in out
+    same(bulk(ws, "clear", "--run", record(ws)["run"])[0], 0, "Undo")
+    same(portal(ws), THERE, "original objects")
+
+
+@test("Hub stop during the second write saves its answer before Undo")
+def _(ws):
+    import hashlib, time
+    setup(ws)
+    check = plan(ws)[2]
+    env = ws.env(dict(STUB_PORTAL="1", STUB_SLOW_POST="1", NIOSX_CHANGES_DIR=os.path.join(ws.dir, "changes"),
+                      NIOSX_KEY_HASH=hashlib.sha256(b"FAKE-API-KEY-for-tests").hexdigest()))
+    with subprocess.Popen([sys.executable, os.path.join(REPO, "scripts/change-niosx.py"), "bulk", "apply",
+                           "--file", "new.csv", "--check", check, "--json"], env=env, stdout=subprocess.PIPE) as p:
+        try:
+            for _ in range(500):
+                if runs(ws) and len(made(ws)) == 2:
+                    break
+                time.sleep(.01)
+            else:
+                raise AssertionError("second create never started")
+            p.terminate()
+            out = p.communicate(timeout=3)[0].decode()
+        finally:
+            if p.poll() is None:
+                p.kill()
+    assert len(made(ws)) == 2 and all(made(ws)) and "Added: 5" not in out
+    same(bulk(ws, "clear", "--run", record(ws)["run"])[0], 0, "Undo")
+    same(portal(ws), THERE, "original objects")
+
+
+@test("one encrypted connection waits for each reply, honours Retry-After on reads and never retries writes")
+def _(ws):
+    from unittest.mock import Mock, patch
+    sys.path.insert(0, os.path.join(REPO, "scripts"))
+    import portal as transport
+    assert hasattr(transport, "Session"), "no reusable connection"
+    def reply(code, delay=None):
+        r = Mock(status=code)
+        r.getheader.return_value = delay
+        r.read.return_value = b'{}'
+        return r
+
+    secret = "FAKE-API-KEY"
+    with patch("http.client.HTTPSConnection") as connect, patch("time.sleep") as wait, \
+            patch("subprocess.run") as process:
+        conn = connect.return_value
+        conn.getresponse.side_effect = [reply(429, "3"), reply(503), reply(200), reply(429, "8"),
+                                        reply(503), OSError(secret)]
+        session = transport.Session("https://example.invalid")
+        for method, expected in (("GET", 200), ("POST", 429), ("DELETE", 503), ("POST", 0)):
+            code, text = session.request(method, "/records", None, secret, {})
+            same(code, expected, method)
+            no_key(ws, text)
+        same(connect.call_count, 1, "connections")
+        same((wait.call_count, wait.call_args_list[0].args), (2, (3,)), "read delays")
+        same([c[0] for c in conn.method_calls if c[0] in ("request", "getresponse")],
+             ["request", "getresponse"] * 6, "no overlapping replies")
+        process.assert_not_called()
+
+
 sys.exit(report())
