@@ -137,19 +137,24 @@ class Session:
                 code = response.status
                 delay = response.getheader("Retry-After")
                 raw = response.read()
-                text = raw.decode() if code < 400 else ""  # never display a reflected header
+                text = raw.decode(errors="replace").replace(token, "[redacted]")
             except (OSError, ValueError, http.client.HTTPException):
                 self.conn.close()
                 code, text = 0, ""
             if method != "GET" or attempt == 2 or not (code in (0, 429) or 500 <= code < 600):
                 return code, text
-            time.sleep(retry_delay(delay, attempt))
+            seconds = retry_delay(delay, attempt)
+            if seconds > 60:
+                raise Stop("The Portal asked for a wait longer than a minute. Try again later.")
+            if seconds > 5:
+                say("retry", "start", "Waiting %.0f seconds before trying the Portal again." % seconds)
+            time.sleep(seconds)
 
 
 def retry_delay(value, attempt):
     if value:
         if value.isdecimal():
-            return int(value)
+            return int(value.lstrip("0")[:3] or "0")  # three significant digits already exceed one minute
         try:
             return max(0, email.utils.parsedate_to_datetime(value).timestamp() - time.time())
         except (ValueError, TypeError, OverflowError):
