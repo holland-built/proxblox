@@ -722,6 +722,25 @@ class PracticeHosts(unittest.TestCase):
 
     demo_build = dict(demo=dict(name="acme", region="Europe"), services=["dns", "dhcp"], request="ab" * 12)
 
+    def test_office_check(self):
+        self.request("host-office", self.office)
+        done = self.wait("done", "failed")
+        record, = self.http.hosts.office_records(done)
+        body = dict(run=record["run"], meeting=True, attempt="a" * 32)
+        before = Practice.objects(self)
+        result = self.request("check", body)
+        self.assertTrue(result["ready"], self.lines)
+        self.assertEqual(result["attempt"], body["attempt"])
+        self.assertEqual(before, Practice.objects(self))
+        self.assertEqual(record, self.http.hosts.office_records(done)[0])
+        saved = self.root / "practice" / "runs" / (record["run"] + ".json")
+        for broken in ("{", json.dumps(dict(record, made=record["made"][:-1])), json.dumps(dict(record, status="partial"))):
+            saved.write_text(broken)
+            self.assertFalse(self.request("check", body).get("ready"))
+        saved.write_text(json.dumps(record))
+        Practice.undo(self, dict(job="office", run=record["run"]))
+        self.assertFalse(self.request("check", body).get("ready"))
+
     def test_demo_build(self):
         body = dict(self.demo_build, demo=dict(name="office-visit", region="Europe"))
         first = self.request("host-build", body)
@@ -729,6 +748,7 @@ class PracticeHosts(unittest.TestCase):
         self.request("host-build", dict(body, request="cd" * 12), 400)
         done = self.wait("done", "failed")
         self.assertEqual(done["state"], "done", done)
+        self.assertTrue(self.request("check", dict(run=done["run"], meeting=True))["ready"], self.lines)
         self.assertEqual(len(done["times"]), 6)
         self.assertEqual(len(self.http.hosts.jobs), 1)
         self.assertEqual(self.request("office-options", {})["network"], "198.51.100.0/24")

@@ -28,3 +28,21 @@ class Ready(unittest.TestCase):
         self.assertEqual(self.check([dict(self.service, composite_state="starting")]), "starting")
         self.host["composite_status"] = "offline"
         self.assertEqual(self.check([self.service]), "offline")
+
+
+class Meeting(unittest.TestCase):
+    def check(self, answer="answered", age=150, complete=True, **fields):
+        run = dict({"status": "built", "created": site_check.time.time() - age}, **fields)
+        info = dict(server="sample-251", names=[["www", "192.0.2.10"]], ip="192.0.2.1", zone="example.com")
+        with patch.object(site_check, "host", return_value=("passed", dict(ip_address=info["ip"]))):
+            return site_check.meeting(run, info, complete, lambda _: answer)
+
+    def test_proof(self):
+        self.assertTrue(self.check()["ready"])
+        for answer, age, proof in (("no answer", 10, "starting"), ("no answer", 150, "unreachable"),
+                                    ("wrong answer", 150, "wrong"), (None, 150, "unchecked")):
+            result = self.check(answer, age)
+            self.assertFalse(result["ready"])
+            self.assertEqual(result["proof"], proof)
+        self.assertFalse(self.check(complete=False)["ready"])
+        self.assertFalse(self.check(status="partial")["ready"])
