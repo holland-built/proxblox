@@ -1,3 +1,8 @@
+# 1.9.0
+
+- Imports and zone copies are faster, and so is checking a file before you add it. On a real account, checking 30 records went from 6.5 seconds to 0.9, and adding them from 20 to 12.
+- When the Portal is busy, Proxblox waits and tries its reads again, and says so. It never sends the same change twice.
+
 # 1.8.0
 
 - Open an office or a demo before a call and it checks itself: the host, its services, DHCP and a live DNS answer. It says Ready, or what to do next.

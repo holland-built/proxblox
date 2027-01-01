@@ -390,6 +390,25 @@ def one(what, path, name, field="name"):
     return found[0]
 
 
+def at_name(zone, place, name, seen):
+    """For many names in one zone, index one bounded survey. Never use a partial index."""
+    key = ("records", place)
+    if key not in seen and place in seen["many"]:
+        index = None
+        page = shared.every("the records", DDI + "dns/record", most=LIMIT, _filter='zone=="%s"' % zone)
+        if len(page) <= LIMIT:
+            index = {}
+            for r in page:
+                owner = (r.get("name_in_zone") or "").lower()
+                if owner in seen["many"][place]:
+                    index.setdefault(owner, []).append(r)
+        seen[key] = index
+    if seen.get(key) is None:
+        return shared.every("the records", DDI + "dns/record", _filter='zone=="%s" and name_in_zone=="%s"'
+                            % (zone, name))
+    return seen[key].get(name, [])
+
+
 def item(row, seen, reads):
     """One row of the file: plain words, the kind to create, its body, what makes it the same as another, and
     the name it takes in a zone. What it read goes in reads, for the plan's state."""
@@ -415,8 +434,7 @@ def item(row, seen, reads):
         zone, name = seen["zone", place], name.lower().lstrip("@")
         if zone.get("primary_type") != "cloud":
             raise ValueError("%s is not a primary cloud zone" % place)
-        there = shared.every("the records", DDI + "dns/record", _filter='zone=="%s" and name_in_zone=="%s"'
-                             % (zone["id"], name))
+        there = at_name(zone["id"], place, name, seen)
         reads.append([[data_of(r)] + [r.get(k) for k in ("id", "type", "ttl", "comment", "disabled", "tags")]
                       if r.get("type") == "SOA" else r for r in there])
         if any(r.get("type") == rtype and all(norm(k, v) == norm(k, (r.get("rdata") or {}).get(k))
@@ -500,6 +518,11 @@ def bulk_survey(c):
         text, table = file_rows(c)
     s = {"account": account(), "items": []}
     bad, seen, keys, names, reads = [], {}, {}, {}, []
+    by_zone = {}
+    for _, row in table:
+        if len(row) == 5 and row[0].strip().lower() == "record":
+            by_zone.setdefault(row[1].strip(), set()).add(row[2].strip().lower().lstrip("@"))
+    seen["many"] = {place: names for place, names in by_zone.items() if len(names) >= 10}
     for n, row in table:
         try:
             text_, kind, body, same_as, at = item(row, seen, reads)
@@ -727,6 +750,9 @@ def command(c):
     DEMO = getattr(c, "demo", None) or ""
     if DEMO and shared.load(DEMO).get("job"):
         raise Stop("--demo takes the run id of a demo.")
+    if (c.job in ("bulk", "zone") and c.cmd in ("plan", "apply", "copy", "clear")
+            and ENV("STUB_PORTAL") != "1" and ENV("HUB_DEMO") != "1"):
+        shared.session = shared.Session(shared.CSP)
     if c.job == "end":
         if not c.dry_run:
             needs_ticket(c)

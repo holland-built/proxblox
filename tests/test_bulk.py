@@ -431,4 +431,170 @@ def _(ws):
     assert "incomplete" in last["text"]
 
 
+@test("large imports read a zone once per survey, including later pages and edits after plan")
+def _(ws):
+    setup(ws, HEAD + "".join("record,example.com,h%d,A,192.0.2.20\n" % i for i in range(30)))
+    check = plan(ws, STUB_PAGE_CAP="1")[2]
+    assert check and sent(ws, "GET").count("dns/record") == 2, "expected one record page and its end"
+    portal(ws, add={"dns/record/800": dict(THERE["dns/record/501"], name_in_zone="h29")})
+    rc, out = bulk(ws, "apply", "--file", "new.csv", "--check", check, STUB_PAGE_CAP="1")
+    assert rc == 1 and "Something changed" in out and not sent(ws, "POST"), out
+
+
+@test("a lost reply mid-import leaves one unknown id, no replay and an exact Undo")
+def _(ws):
+    setup(ws)
+    rc, out = apply(ws, STUB_PORTAL_FAIL="lost POST /api/ddi/v1/ipam/address_block")
+    same((rc, len(sent(ws, "POST")), len(made(ws)), made(ws)[-1]), (1, 4, 4, ""), "stopped")
+    assert all(portal(ws, "on_record")) and "no clear answer" in out
+    same(bulk(ws, "clear", "--run", record(ws)["run"])[0], 0, "Undo")
+    same(portal(ws), THERE, "original objects")
+
+
+@test("Hub stop during the second write saves its answer before Undo")
+def _(ws):
+    import hashlib, time
+    setup(ws)
+    check = plan(ws)[2]
+    env = ws.env(dict(STUB_PORTAL="1", STUB_SLOW_POST="1", NIOSX_CHANGES_DIR=os.path.join(ws.dir, "changes"),
+                      NIOSX_KEY_HASH=hashlib.sha256(b"FAKE-API-KEY-for-tests").hexdigest()))
+    with subprocess.Popen([sys.executable, os.path.join(REPO, "scripts/change-niosx.py"), "bulk", "apply",
+                           "--file", "new.csv", "--check", check, "--json"], env=env, stdout=subprocess.PIPE) as p:
+        try:
+            for _ in range(500):
+                if runs(ws) and len(made(ws)) == 2:
+                    break
+                time.sleep(.01)
+            else:
+                raise AssertionError("second create never started")
+            p.terminate()
+            out = p.communicate(timeout=3)[0].decode()
+        finally:
+            if p.poll() is None:
+                p.kill()
+    assert len(made(ws)) == 2 and all(made(ws)) and "Added: 5" not in out
+    same(bulk(ws, "clear", "--run", record(ws)["run"])[0], 0, "Undo")
+    same(portal(ws), THERE, "original objects")
+
+
+@test("one encrypted connection waits for each reply, honours Retry-After on reads and never retries writes")
+def _(ws):
+    from unittest.mock import Mock, patch
+    sys.path.insert(0, os.path.join(REPO, "scripts"))
+    import portal as transport
+    assert hasattr(transport, "Session"), "no reusable connection"
+    with patch("time.time", return_value=10):
+        same(transport.retry_delay("Thu, 01 Jan 1970 00:00:15 GMT", 0), 5, "HTTP date")
+
+    def reply(code, delay=None):
+        r = Mock(status=code)
+        r.getheader.return_value = delay
+        r.read.return_value = b'{}' if code < 400 else b'FAKE-API-KEY'
+        return r
+
+    secret = "FAKE-API-KEY"
+    with patch("http.client.HTTPSConnection") as connect, patch("time.sleep") as wait, \
+            patch("subprocess.run") as process:
+        conn = connect.return_value
+        conn.getresponse.side_effect = [reply(429, "3"), reply(503), reply(200), reply(429, "8"),
+                                        reply(503), OSError(secret)]
+        session = transport.Session("https://example.invalid")
+        for method, expected in (("GET", 200), ("POST", 429), ("DELETE", 503), ("POST", 0)):
+            code, text = session.request(method, "/records", None, secret, {})
+            same(code, expected, method)
+            no_key(ws, text)
+        same(connect.call_count, 1, "connections")
+        same((wait.call_count, wait.call_args_list[0].args), (2, (3,)), "read delays")
+        same([c[0] for c in conn.method_calls if c[0] in ("request", "getresponse")],
+             ["request", "getresponse"] * 6, "no overlapping replies")
+        process.assert_not_called()
+
+
+@test("an import into a large zone still checks names beyond the bounded survey")
+def _(ws):
+    setup(ws, HEAD + "".join("record,example.com,h%d,A,192.0.2.10\n" % i for i in range(10)))
+    portal(ws, add={"dns/record/%05d" % i: dict(THERE["dns/record/501"], name_in_zone="other%d" % i)
+                    for i in range(5001)})
+    portal(ws, add={"dns/record/z": dict(THERE["dns/record/501"], name_in_zone="h9")})
+    rc, steps, check = plan(ws)
+    assert rc == 1 and not check and any("already there" in t for t in texts(steps)), steps
+
+
+@test("progress counts only saved additions and stays in order")
+def _(ws):
+    setup(ws, HEAD + "".join("record,example.com,h%d,A,192.0.2.20\n" % i for i in range(26)))
+    rc, out = apply(ws)
+    steps, _ = json_lines(out, True)
+    same([t for t in texts(steps) if t.startswith("Added:")], ["Added: 25 of 26", "Added: 26 of 26"], "progress")
+    same([portal(ws)[oid]["name_in_zone"] for oid in made(ws)], ["h%d" % i for i in range(26)], "order")
+    no_key(ws, out)
+
+
+@test("bulk and zone refusals keep the reason and remove the echoed key")
+def _(ws):
+    import runpy
+    from unittest.mock import patch
+    import portal as transport
+    with patch.object(transport, "finish"), patch.object(transport, "save"), \
+            patch.object(transport, "key", return_value="FAKE-API-KEY"), patch("http.client.HTTPSConnection") as conn:
+        change = runpy.run_path(os.path.join(REPO, "scripts", "change-niosx.py"))
+        reply = conn.return_value.getresponse.return_value
+        reply.status = 400
+        reply.read.return_value = b'{"error":[{"message":"Invalid name FAKE-API-KEY"}]}'
+        with patch.object(transport, "session", transport.Session("https://example.invalid")):
+            for job, step in (("bulk", "add"), ("zone", "record")):
+                run = dict(job=job, run="sample", made=[])
+                try:
+                    change["make"](run, step, "dns/record", "sample", {}, "")
+                except transport.Stop as e:
+                    no_key(ws, str(e))
+                    assert "Invalid name" in str(e) and not run["made"], str(e)
+                else:
+                    raise AssertionError("refusal ignored")
+            reply.status = 201
+            reply.read.return_value = b'{"result":{"id":"bad\xff"}}'
+            same(transport.call("POST", "/records", {}), (0, ""), "malformed create stays unconfirmed")
+
+
+@test("long read retries announce the wait and stop above one minute")
+def _(ws):
+    from unittest.mock import patch
+    import portal as transport
+    with patch("http.client.HTTPSConnection") as conn, patch("time.sleep") as wait, patch.object(transport, "say") as say:
+        reply = conn.return_value.getresponse.return_value
+        reply.status = 429
+        reply.read.return_value = b'{}'
+        reply.getheader.side_effect = ["60", "61", "61"]
+        session = transport.Session("https://example.invalid")
+        try:
+            session.request("GET", "/records", None, "sample", {})
+        except transport.Stop as e:
+            assert "try again later" in str(e).lower()
+        else:
+            raise AssertionError("excessive delay accepted")
+        wait.assert_called_once_with(60)
+        assert say.call_count == 1 and say.call_args.args[1] == "start" and "60" in say.call_args.args[2]
+
+
+@test("a known close reconnects and an idle close never repeats a create")
+def _(ws):
+    import socket
+    from unittest.mock import patch
+    import portal as transport
+    for known in (True, False):
+        session = transport.Session("https://example.invalid")
+        client, server = socket.socketpair()
+        second, peer = socket.socketpair()
+        with client, server, second, peer, patch.object(session.conn, "connect") as connect:
+            connect.side_effect = lambda: setattr(session.conn, "sock", second)
+            session.conn.sock = client
+            server.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n" +
+                           (b"Connection: close\r\n" if known else b"") + b"\r\n")
+            assert session.request("GET", "/records", None, "sample", {})[0] == 200
+            server.close()
+            peer.sendall(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
+            code, _ = session.request("POST", "/records", {}, "sample", {})
+            same((code, connect.call_count), (201, 1) if known else (0, 0), "create attempts")
+
+
 sys.exit(report())
