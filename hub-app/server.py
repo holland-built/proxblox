@@ -10,7 +10,7 @@ ROOT = APP.parent
 sys.path[:0] = [str(APP), str(ROOT / "scripts")]
 import hosts, portal, site_retag
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 FILES = {"/": ("web/index.html", "text/html; charset=utf-8"), "/app.js": ("web/app.js", "text/javascript"),
          "/style.css": ("web/style.css", "text/css"), "/icon.svg": ("icon.svg", "image/svg+xml"),
          "/inter.woff2": ("web/inter.woff2", "font/woff2")}
@@ -272,7 +272,7 @@ class Hub(ThreadingHTTPServer):
         self.config = root / "config.env"
         self.key = root / "portal-key" if self.practice else key
         self.busy, self.held, self.process = threading.Lock(), None, None
-        self.env = dict(os.environ, NIOSX_CONFIG=str(self.config), NIOSX_KEY_FILE=str(self.key),
+        self.env = dict(os.environ, NIOSX_HUB="1", NIOSX_CONFIG=str(self.config), NIOSX_KEY_FILE=str(self.key),
                         NIOSX_RUNS_DIR=str(root / "runs"), NIOSX_CHANGES_DIR=str(self.changes),
                         NIOSX_HOSTS_JSON=str(root / "hosts.json"))
         if self.practice:

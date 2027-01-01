@@ -38,14 +38,14 @@ http.serve_forever()`, app, data], {env: {...process.env, HUB_DEMO: '1', PROXBLO
 const url = 'http://127.0.0.1:' + String(await new Promise(resolve => server.stdout.once('data', resolve))).trim() + '/'
 
 const options = {}
-if (engine === 'webkit' && !existsSync(playwright.webkit.executablePath())) {
+if (!process.env.PW_TEST_CONNECT_WS_ENDPOINT && engine === 'webkit' && !existsSync(playwright.webkit.executablePath())) {
     const cache = process.env.HOME + '/Library/Caches/ms-playwright/'
     const installed = readdirSync(cache).filter(name => name.startsWith('webkit-')).sort().at(-1)
     options.executablePath = process.env.WEBKIT_PATH || cache + installed + '/pw_run.sh'
 }
 let browser, page
 try {
-    browser = await playwright[engine].launch(options)
+    browser = process.env.PW_TEST_CONNECT_WS_ENDPOINT ? await playwright[engine].connect(process.env.PW_TEST_CONNECT_WS_ENDPOINT, {exposeNetwork: '<loopback>'}) : await playwright[engine].launch(options)
     page = await browser.newPage({viewport: {width: +width, height: +width > 1000 ? 900 : 844}, reducedMotion: 'reduce'})
     const hand = hands(page, how === 'keyboard' || how === 'office' || how === 'old' || how.endsWith('keys'))
     await page.goto(url)
@@ -190,7 +190,7 @@ async function mixed({page, see, press, go, fill, heading, agree, idle, open}) {
         await agree('Build demo')
         await see('Ready to show.')
     }
-    assert.deepEqual(await page.locator('header nav a').allInnerTexts(), ['Hosts', 'Offices', 'Demos', 'Changes', 'Undo'])
+    assert.deepEqual(await page.locator('header nav a').allInnerTexts(), ['Hosts', 'Demos', 'Changes', 'Undo'])
     // A change belongs to a demo only when the person came from it, or chose it.
     const demo = () => page.locator('select[name=call]').evaluate(node => node.selectedOptions[0].text)
     await go('Copy a zone')
@@ -319,7 +319,8 @@ async function hostFaults({page, idle, fill, see, check, press, go, heading, ope
         await heading('Proxmox settings')
         await check()
         await page.goBack()
-        await go('Offices')
+        await go('Demos')
+        await go('New branch office')
         await heading('New branch office')
         await see(/^Proxmox is not set up yet/)
         assert.equal(await page.getByRole('button', {name: 'Build branch office'}).count(), 0)
@@ -359,7 +360,8 @@ async function hostFaults({page, idle, fill, see, check, press, go, heading, ope
         await see(/^Cannot reach Proxmox/)
         assert.equal(await page.getByText('You have no hosts yet.').count(), 0)
         await check()
-        await go('Offices')
+        await go('Demos')
+        await go('New branch office')
         await see(/^Cannot reach Proxmox/)
         await check()
     })

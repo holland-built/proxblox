@@ -1,3 +1,10 @@
+# 1.10.0
+
+- Branch offices are now under Demos, and the Offices tab is gone. Make one with **New branch office**, then check, open or undo it from the same list.
+- Hosts links straight to the office or demo that uses each host.
+- Undoing a demo never touches an office, and the other way round.
+- Offices you already have, and saved links to them, still work.
+
 # 1.9.0
 
 - Imports and zone copies are faster, and so is checking a file before you add it. On a real account, checking 30 records went from 6.5 seconds to 0.9, and adding them from 20 to 12.

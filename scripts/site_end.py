@@ -64,6 +64,9 @@ def belongs(demo):
     """The demo's jobs that are not undone yet, newest first, and jobs without a demo that lie wholly inside it.
     A copy whose original was deleted, or whose original is still off, stays: so does the step that turned it off."""
     everything = list(records())
+    # The Hub presents offices as independent demos. Keep explicit CLI --demo links for CLI callers.
+    if os.getenv("NIOSX_HUB") == "1":
+        everything = [r for r in everything if r.get("job") != "office"]
     waiting = {r["run"]: r for r in everything if r["status"] != "cleared" and r["account"] == demo["account"]
                and r["run"] != demo["run"]}
     found, stay, look = {}, {}, [demo]
