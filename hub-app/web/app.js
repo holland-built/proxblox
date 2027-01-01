@@ -346,10 +346,10 @@ async function hosts() {
             news.textContent = !done ? '' : done.kind === 'build' ? done.name + ' is ready.' + (done.text ? ' ' + done.text : '') : done.name + (done.kind === 'remove' ? ' is removed.' : ' is on.')
             if (done?.office) {
                 const office = made.find(row => row.job === 'office' && row.server === done.name && row.zone === done.office.zone)
-                news.replaceChildren(done.office.name + ' office is ready for checks. ', office ? link('Open it', 'office-check/' + office.run) : link('See your offices', 'office'))
+                news.replaceChildren('Built. Check whether the ' + done.office.name + ' office is ready. ', office ? link('Open it', 'office-check/' + office.run) : link('See your offices', 'office'))
             }
             if (done?.demo && done.run && demosMade().some(row => row.run === done.run))
-                news.replaceChildren(done.demo.name + ' demo is ready. Check it before the call. ', link('Open it', 'demo/' + done.run))
+                news.replaceChildren('Built. Check whether the ' + done.demo.name + ' demo is ready. ', link('Open it', 'demo/' + done.run))
             if (done?.kind === 'remove') {
                 news.replaceChildren(...info.jobs.filter(job => job.kind === 'remove' && job.state === 'done' && info.now - job.ended < 120)
                     .map(job => element('span', [element('span', job.name + ' is removed.'), button('Build it again', async () => {
@@ -1551,7 +1551,7 @@ function results(row, result, branch) {
     const message = passed ? branch ? 'DHCP is set up. No device was tested.' : '' : help
     const stamp = 'Checked at ' + clock(new Date()) + '.'
     const status = element('p', [element('span', headline, passed ? 'ok' : 'bad'), ' ', message, ' ', stamp, ' '], 'state soft')
-    const details = group('checks')
+    const details = group('call-results')
     const text = [headline, message, stamp]
     function line(label, value, state) {
         details.append(group('check-row', element('b', label), element('span', value), element('span', state, state === 'Passed' ? 'ok' : 'soft')))
@@ -1612,7 +1612,7 @@ async function show(run, ask = false, branch = false) {
             button('It was never made', () => review({job: 'demo', run, forget: item.mark}, {title: 'Check the entry', action: 'It was never made', path: 'clear',
                 done: () => go('demo/' + run, element('p', 'The entry is gone. You can undo the rest now.', 'ok'))}), 'quiet', item.text)))
     }
-    if (demo && built && (!branch || result.span && demo.names.length === 3)) script(demo, row, ask, branch && result.ready ?
+    if (demo && built && (!branch || result.span && demo.names.length === 3)) script(demo, row, ask, branch && result.ok && result.proof === 'passed' ?
         {state: 'ok', text: demo.server + ' answered: printer.' + demo.zone + ' is at ' + demo.names[1][1]} :
         result.rows.find(item => item.step === 'prove'), result.span)
 }
@@ -1710,7 +1710,7 @@ async function compare(demo) {
     focusAfter = title
 }
 
-addEventListener('pageshow', event => { if (event.persisted && find('.checks')) work(visit) })
+addEventListener('pageshow', event => { if (event.persisted && find('.call-results')) work(visit) })
 addEventListener('popstate', () => {
     if (working) again = true
     else if (state) work(visit)
