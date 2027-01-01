@@ -542,7 +542,9 @@ async function office(id) {
     const {setup, jobs} = info
     const key = 'office/' + (id || '')
     const previous = id && jobs.find(job => job.id === id)
-    screen('New branch office', link('All my demos', 'all'))
+    const close = link('All my demos', 'all')
+    close.id = 'close-office'
+    screen('New branch office', close)
     const left = element('section', [main.firstChild, element('p', 'A host with its own network, DHCP and DNS, made in one go.', 'soft')], 'left')
     const layout = group('two', left)
     main.append(layout)
@@ -954,7 +956,7 @@ async function all(openCurrent = false) {
     info = await json('hosts')
     if (officesMade().some(row => !row.run)) await load() // An office finished after history was read.
     const rows = demosMade(), offices = made.filter(row => row.job === 'office')
-    const coming = info.jobs.filter(job => job.office && underway(job))
+    const coming = info.jobs.filter(job => job.office && (underway(job) || job.state === 'failed' && !job.recorded))
     if (openCurrent && !offices.length && !coming.length && !unreadable) {
         if (!rows.length) return newDemo()
         if (state.key === 'ok') return show(call || rows[0].run)
@@ -965,7 +967,11 @@ async function all(openCurrent = false) {
     const status = row => row.state === 'built' ? 'Built' : row.state === 'clearing' ? 'Undo stopped part way' : 'Build stopped part way'
     if (offices.length || coming.length) {
         main.append(element('h2', 'Your offices (' + (offices.length + coming.length) + ')'))
-        for (const job of coming) main.append(element('p', [job.office.name + ' office is being built. ', link('See how far it is', 'hosts', 'quiet', job.office.name)]))
+        for (const job of coming) {
+            const stopped = job.state === 'failed'
+            main.append(element('p', [job.office.name + (stopped ? ' office stopped part way. ' : ' office is being built. '),
+                link(stopped ? 'Continue on Hosts' : 'See how far it is', 'hosts', 'quiet', job.office.name)]))
+        }
         if (offices.length) main.append(table(['Office', 'Host', 'Network', 'DNS zone', 'Made', 'State', ''], offices.map(row =>
             [element('b', row.what), row.server, element('span', row.block, 'num'), row.zone, when(row), status(row),
                 group('actions', link('Check', 'office-check/' + row.run, 'quiet', row.what), undoOne(row))])))
@@ -1714,16 +1720,21 @@ async function compare(demo) {
     focusAfter = title
 }
 
-function cancelUndo(event) {
-    if (working) return
-    const cancel = find('#cancel-undo')
+function dismiss(event) {
+    if (working || event.type === 'keydown' && event.key !== 'Escape') return
+    for (const fold of main.querySelectorAll('.build-form details[open]')) {
+        if (event.type === 'click' && fold.contains(event.target)) continue
+        if (fold.contains(document.activeElement)) fold.querySelector('summary').focus({preventScroll: true})
+        fold.open = false
+    }
+    const cancel = find('#cancel-undo, #close-office')
     if (!cancel) return
     if (event.key === 'Escape' || event.type === 'click' &&
         (event.target.matches('html, body, main, main > .actions') || event.target.closest('header') && !event.target.closest('a')))
         cancel.click()
 }
-addEventListener('click', cancelUndo)
-addEventListener('keydown', cancelUndo)
+addEventListener('click', dismiss)
+addEventListener('keydown', dismiss)
 addEventListener('pageshow', event => { if (event.persisted && find('.call-results')) work(visit) })
 addEventListener('popstate', () => {
     if (working) again = true
