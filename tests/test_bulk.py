@@ -530,4 +530,68 @@ def _(ws):
     no_key(ws, out)
 
 
+@test("bulk and zone refusals keep the reason and remove the echoed key")
+def _(ws):
+    import runpy
+    from unittest.mock import patch
+    import portal as transport
+    with patch.object(transport, "finish"), patch.object(transport, "save"), \
+            patch.object(transport, "key", return_value="FAKE-API-KEY"), patch("http.client.HTTPSConnection") as conn:
+        change = runpy.run_path(os.path.join(REPO, "scripts", "change-niosx.py"))
+        reply = conn.return_value.getresponse.return_value
+        reply.status = 400
+        reply.read.return_value = b'{"error":[{"message":"Invalid name FAKE-API-KEY"}]}'
+        with patch.object(transport, "session", transport.Session("https://example.invalid")):
+            for job, step in (("bulk", "add"), ("zone", "record")):
+                run = dict(job=job, run="sample", made=[])
+                try:
+                    change["make"](run, step, "dns/record", "sample", {}, "")
+                except transport.Stop as e:
+                    no_key(ws, str(e))
+                    assert "Invalid name" in str(e) and not run["made"], str(e)
+                else:
+                    raise AssertionError("refusal ignored")
+
+
+@test("long read retries announce the wait and stop above one minute")
+def _(ws):
+    from unittest.mock import patch
+    import portal as transport
+    with patch("http.client.HTTPSConnection") as conn, patch("time.sleep") as wait, patch.object(transport, "say") as say:
+        reply = conn.return_value.getresponse.return_value
+        reply.status = 429
+        reply.read.return_value = b'{}'
+        reply.getheader.side_effect = ["60", "61", "61"]
+        session = transport.Session("https://example.invalid")
+        try:
+            session.request("GET", "/records", None, "sample", {})
+        except transport.Stop as e:
+            assert "try again later" in str(e).lower()
+        else:
+            raise AssertionError("excessive delay accepted")
+        wait.assert_called_once_with(60)
+        assert say.call_count == 1 and say.call_args.args[1] == "start" and "60" in say.call_args.args[2]
+
+
+@test("a known close reconnects and an idle close never repeats a create")
+def _(ws):
+    import socket
+    from unittest.mock import patch
+    import portal as transport
+    for known in (True, False):
+        session = transport.Session("https://example.invalid")
+        client, server = socket.socketpair()
+        second, peer = socket.socketpair()
+        with client, server, second, peer, patch.object(session.conn, "connect") as connect:
+            connect.side_effect = lambda: setattr(session.conn, "sock", second)
+            session.conn.sock = client
+            server.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n" +
+                           (b"Connection: close\r\n" if known else b"") + b"\r\n")
+            assert session.request("GET", "/records", None, "sample", {})[0] == 200
+            server.close()
+            peer.sendall(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
+            code, _ = session.request("POST", "/records", {}, "sample", {})
+            same((code, connect.call_count), (201, 1) if known else (0, 0), "create attempts")
+
+
 sys.exit(report())
